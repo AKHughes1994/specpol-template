@@ -2,7 +2,7 @@
 Jeffreys sigma_phi prior on the shared λ² grid against each epoch's own channels.
 
 No fitting. For each N, the prior computed on the grid file (JEFFREYS_CHANNELS,
-made by build_lambda_sq_grid.py) is plotted in black, and the same prior
+written by setup_lambda_sq_properties.py) is plotted in black, and the same prior
 computed on every epoch's flagged channels, weighted by 2 / (Q_err² + U_err²)
 as in JEFFREYS_CHANNELS = 'observation', in colour. The largest CDF difference
 between each epoch's prior and the grid prior is printed and saved.

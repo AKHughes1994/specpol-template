@@ -37,6 +37,30 @@ except ImportError:
 
 
 # =============================================================================
+# MEERKAT BANDS
+# =============================================================================
+
+MEERKAT_BAND_GHZ = {   # band: (lower edge, upper edge), GHz
+    'UHF': (0.544, 1.088), 'L': (0.856, 1.712),
+    'S0': (1.75, 2.625), 'S1': (1.96875, 2.84375), 'S2': (2.1875, 3.0625),
+    'S3': (2.40625, 3.28125), 'S4': (2.625, 3.5),
+}
+
+
+def meerkat_channels_ghz(bands, n_chan):
+    """Channel centres (GHz) of MeerKAT bands, n_chan equal channels per band, sorted. Channels inside a
+    band earlier in the list are dropped, so overlaps (UHF/L, S0-S4) count once."""
+    freqs = []
+    for i, band in enumerate(bands):
+        lo, hi = MEERKAT_BAND_GHZ[band]
+        f = lo + (hi - lo) / n_chan * (np.arange(n_chan) + 0.5)
+        for lo_prev, hi_prev in (MEERKAT_BAND_GHZ[b] for b in bands[:i]):
+            f = f[(f < lo_prev) | (f > hi_prev)]
+        freqs.append(f)
+    return np.sort(np.concatenate(freqs))
+
+
+# =============================================================================
 # EPOCH AND IONOSPHERE
 # =============================================================================
 
@@ -464,7 +488,7 @@ class ThickComponent:
 
         # Other N: numerical integral. Grid half-width (in σ_φ) and point count follow
         # f(N) = a * N^b + c, with (a, b, c) = THICK_NSIG_FIT and THICK_NPHI_FIT from
-        # source_config.py (calibrated by calibrate_thick_grid.py).
+        # source_config.py (calibrated by tools/setup_lambda_sq_properties.py).
         _nsig_a, _nsig_b, _nsig_c = THICK_NSIG_FIT
         _nphi_a, _nphi_b, _nphi_c = THICK_NPHI_FIT
 

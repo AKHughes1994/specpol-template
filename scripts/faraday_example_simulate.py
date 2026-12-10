@@ -14,7 +14,7 @@ Workflow:
 5. Post-process posteriors (mode detection, derived parameters)
 6. Diagnostic plots: fit results, corner plots, convergence, FDF
 
-All outputs saved to: simulated/
+All outputs saved to: simulated/ (simulated/<bands>/ when MeerKAT bands are simulated and NAME_BY_BAND)
 """
 
 import matplotlib
@@ -35,13 +35,14 @@ sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'scripts'),
 
 from faraday_data import DataLoader, PolarizationData
 from faraday_utils import (ThinComponent, ThickComponent, ThinPowerLawComponent, CompositeModel,
-                           compute_polarization_quantities, compute_rmtf, C_LIGHT)
+                           compute_polarization_quantities, compute_rmtf, C_LIGHT,
+                           meerkat_channels_ghz)
 from faraday_model import FitSetup, FaradayFitter, load_results, update_model_from_params
 from faraday_plot import (plot_data_diagnostic, plot_fit_results, plot_corner,
                          plot_convergence, plot_fdf_diagnostic, plot_sigma_phi_prior,
                          setup_publication_quality, add_ticks_all_sides)
 from faraday_processing import process_posterior_modes, ProcessingConfig
-from source_config import (BASE_DIR, SOURCE_DIR,
+from source_config import (BASE_DIR, SOURCE_DIR, MEERKAT_BANDS, MEERKAT_N_CHAN, LAMBDA_SQ_SETUP,
                            # RM synthesis / CLEAN (as in faraday_synthesis.py)
                            RMSYNTH_WEIGHTING, RMSYNTH_PHI_MAX, RMSYNTH_I_POLY_ORDER,
                            RMSYNTH_SUPER_RESOLUTION, RMCLEAN_CUTOFF, RMCLEAN_WINDOW_CUTOFF,
@@ -56,14 +57,6 @@ from source_config import (BASE_DIR, SOURCE_DIR,
                            WALKS_BASE, WALKS_PER_PARAM, SLICE_FACTOR, DLOGZ, NLIVE_INIT_DIV,
                            NLIVE_BATCH_DIV, N_EFFECTIVE, MAX_ITER, MAX_CALL)
 
-
-# =============================================================================
-# PATHS
-# =============================================================================
-
-output_dir = BASE_DIR / "simulated"
-output_dir.mkdir(parents=True, exist_ok=True)
-print(f"Output directory: {output_dir.absolute()}")
 
 # =============================================================================
 # COMPONENT CONFIGURATION
@@ -105,7 +98,7 @@ POWERLAW_COMPONENTS = [
 # THICK SCREEN COMPONENTS (T1, T2, ...)
 THICK_COMPONENTS = [
 #    {'p0': 0.006, 'psi_0_deg': 62.4, 'phi_peak': -88.0, 'sigma_phi': 20.8, 'N': 15.6},  # T1 (e.g., Source)
-    {'p0': 0.03, 'psi_0_deg': -90.0, 'phi_peak': 40.0, 'sigma_phi':40, 'N': 30} # 'spectral_index': -0.3, 'I_frac': 0.5},  # T2 (e.g., Jet)
+    {'p0': 0.03, 'psi_0_deg': -90.0, 'phi_peak': 0.0, 'sigma_phi':40, 'N': 30} # 'spectral_index': -0.3, 'I_frac': 0.5},  # T2 (e.g., Jet)
 ]
 
 # MODEL TO FIT
@@ -124,21 +117,31 @@ QUICK_MODE = False
 # Reference frequency (GHz) for the Stokes I power laws and per-component p0
 NU_REF_GHZ = 1.3
 
-# FREQUENCY CHANNELS, the first of these that is set:
-#   MEERKAT_BANDS      MeerKAT bands, e.g. ['L', 'S0'], MEERKAT_N_CHAN equal channels each. Channels inside
-#                      a band earlier in the list are dropped, so overlaps (UHF/L, S0-S4) count once
+# FREQUENCY CHANNELS, the first of these that applies:
 #   USE_DATA_CHANNELS  every channel in your QU text files (files/<SOURCE_DIR>/QU_text/*.txt, all epochs)
+#   SIM_BANDS          MeerKAT bands for this simulation, e.g. ['L', 'S4']
+#   MEERKAT_BANDS      the default bands in source_config.py (MEERKAT_N_CHAN channels per band)
 #   FREQ_RANGE / N_CHANNELS in run_test_scenario (SECTION 2)
-MEERKAT_BANDS = ['L', 'S0']  # e.g., ['UHF', 'L', 'S0', 'S1', 'S2', 'S3', 'S4']
-MEERKAT_N_CHAN = 1024   
-USE_DATA_CHANNELS = True
+USE_DATA_CHANNELS = False
+SIM_BANDS = None
 QU_TEXT_DIR = BASE_DIR / 'files' / SOURCE_DIR / 'QU_text'
 
-MEERKAT_BAND_GHZ = {   # band: (lower edge, upper edge), GHz
-    'UHF': (0.544, 1.088), 'L': (0.856, 1.712),
-    'S0': (1.75, 2.625), 'S1': (1.96875, 2.84375), 'S2': (2.1875, 3.0625),
-    'S3': (2.40625, 3.28125), 'S4': (2.625, 3.5),
-}
+QU_FILES = sorted(QU_TEXT_DIR.glob('*.txt')) if USE_DATA_CHANNELS else []
+BANDS = [] if QU_FILES else (SIM_BANDS or MEERKAT_BANDS or [])   # MeerKAT bands simulated, if any
+
+
+# =============================================================================
+# PATHS
+# =============================================================================
+# Outputs go to simulated/, or when MeerKAT bands are simulated and NAME_BY_BAND to a subdirectory per
+# band combination, e.g. simulated/L_S0/ (each keeps its own saved fits, so combinations don't mix)
+NAME_BY_BAND = True
+
+output_dir = BASE_DIR / "simulated"
+if NAME_BY_BAND and BANDS:
+    output_dir = output_dir / '_'.join(BANDS)
+output_dir.mkdir(parents=True, exist_ok=True)
+print(f"Output directory: {output_dir.absolute()}")
 
 
 # =============================================================================
@@ -527,39 +530,30 @@ def match_components(fit_component_info, true_component_info, param_summary):
 # HELPER FUNCTION: FREQUENCY CHANNELS
 # =============================================================================
 
-def meerkat_channels_ghz(bands, n_chan):
-    """Channel centres (GHz) of MeerKAT bands, n_chan per band, without channels inside an earlier band."""
-    freqs = []
-    for i, band in enumerate(bands):
-        lo, hi = MEERKAT_BAND_GHZ[band]
-        f = lo + (hi - lo) / n_chan * (np.arange(n_chan) + 0.5)
-        for lo_prev, hi_prev in (MEERKAT_BAND_GHZ[b] for b in bands[:i]):
-            f = f[(f < lo_prev) | (f > hi_prev)]
-        freqs.append(f)
-    return np.sort(np.concatenate(freqs))
-
-
 def get_channel_freqs_ghz(freq_ghz_range, n_channels):
     """
     Sorted channel frequencies (GHz) to simulate, and whether they are your data's channels.
 
-    MEERKAT_BANDS if set; else every channel in the QU text files (all epochs
-    combined, duplicates removed) if USE_DATA_CHANNELS and any exist; otherwise
-    n_channels evenly spaced over freq_ghz_range.
+    Every channel in the QU text files (all epochs combined, duplicates removed) if
+    USE_DATA_CHANNELS and any exist; else the MeerKAT BANDS (SIM_BANDS, or MEERKAT_BANDS
+    from source_config.py); otherwise n_channels evenly spaced over freq_ghz_range.
     """
-    if MEERKAT_BANDS:
-        print(f"Channels from MeerKAT bands {'+'.join(MEERKAT_BANDS)}, {MEERKAT_N_CHAN} per band")
-        return meerkat_channels_ghz(MEERKAT_BANDS, MEERKAT_N_CHAN), False
-
-    qu_files = sorted(QU_TEXT_DIR.glob('*.txt')) if USE_DATA_CHANNELS else []
-    if qu_files:
-        freq_hz = np.unique(np.concatenate([np.loadtxt(f, usecols=0, ndmin=1) for f in qu_files]))
+    if QU_FILES:
+        freq_hz = np.unique(np.concatenate([np.loadtxt(f, usecols=0, ndmin=1) for f in QU_FILES]))
         freq_ghz = freq_hz[np.isfinite(freq_hz) & (freq_hz > 0)] / 1e9
-        print(f"Channels from {len(qu_files)} QU text file(s) in {QU_TEXT_DIR}")
+        print(f"Channels from {len(QU_FILES)} QU text file(s) in {QU_TEXT_DIR}")
         return freq_ghz, True
-
     if USE_DATA_CHANNELS:
-        print(f"No QU text files in {QU_TEXT_DIR}; using FREQ_RANGE / N_CHANNELS instead")
+        print(f"No QU text files in {QU_TEXT_DIR}; using the MeerKAT bands instead")
+
+    if BANDS:
+        print(f"Channels from MeerKAT bands {'+'.join(BANDS)}, {MEERKAT_N_CHAN} per band")
+        missing = set(BANDS) - set(LAMBDA_SQ_SETUP.split('+'))
+        if missing:   # the sigma_phi limit and thick-component grid may not cover these bands
+            print(f"WARNING: λ² properties were set up for {LAMBDA_SQ_SETUP}, not {'+'.join(sorted(missing))}; "
+                  f"run tools/setup_lambda_sq_properties.py")
+        return meerkat_channels_ghz(BANDS, MEERKAT_N_CHAN), False
+
     return np.linspace(freq_ghz_range[0], freq_ghz_range[1], n_channels), False
 
 
