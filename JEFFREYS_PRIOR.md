@@ -51,7 +51,33 @@ The difference between the two model spectra, in noise units and summed over cha
 
 $$\Delta\chi^2 = \sum_i \frac{(\Delta m_i)^2}{\sigma_i^2} = \delta\theta^2 \sum_i \frac{1}{\sigma_i^2}\left(\frac{\partial m_i}{\partial\theta}\right)^2 = I(\theta) \delta\theta^2, \qquad \text{so} \qquad \sqrt{\Delta\chi^2} = \sqrt{I(\theta)} \delta\theta.$$
 
-**Step 5: that is whether the data can tell them apart.** If the data come from θ, fitting θ + δθ instead makes the χ² worse by about Δχ² on average, and Δχ² = 1 is the usual 1σ boundary. So $\sqrt{I} \delta\theta$ is how many σ separate the two models, combining every channel in quadrature (not the shift in any one channel). Equivalently, $1/\sqrt{I}$ is the smallest possible 1σ error on θ (the Cramér–Rao bound), so $\sqrt{I} \delta\theta$ is δθ measured in error bars.
+**Step 5: that is whether the data can tell them apart.** Three facts turn $\sqrt{I} \delta\theta$ into a statement about what the data can distinguish.
+
+*(a) Fitting the wrong value worsens the χ² by Δχ² on average.* Let the data come from θ, so $d_i - m_i(\theta) = n_i$ and $d_i - m_i(\theta + \delta\theta) = n_i - \Delta m_i$. The χ² of the wrong value minus the χ² of the right one is
+
+$$\chi^2(\theta + \delta\theta) - \chi^2(\theta) = \sum_i \frac{(n_i - \Delta m_i)^2 - n_i^2}{\sigma_i^2} = \sum_i \frac{-2 n_i \Delta m_i + (\Delta m_i)^2}{\sigma_i^2}.$$
+
+Averaged over the noise, $E[n_i] = 0$ removes the first term, leaving
+
+$$E\left[\chi^2(\theta + \delta\theta) - \chi^2(\theta)\right] = \sum_i \frac{(\Delta m_i)^2}{\sigma_i^2} = \Delta\chi^2 = I \delta\theta^2.$$
+
+*(b) Δχ² = 1 is the 1σ boundary, and the 1σ error is $1/\sqrt{I}$.* Let $\hat\theta$ be the best fit. Over the small range the data allow, the model is close to linear in θ, so the same algebra as Step 4 gives
+
+$$\chi^2(\hat\theta + \delta) = \chi^2_\text{min} + I \delta^2.$$
+
+The likelihood is $\mathcal{L} \propto e^{-\chi^2/2}$, so
+
+$$\mathcal{L}(\hat\theta + \delta) \propto \exp\left(-\frac{I \delta^2}{2}\right) = \exp\left(-\frac{\delta^2}{2 s^2}\right), \qquad s = \frac{1}{\sqrt{I}}.$$
+
+That is a Gaussian in δ with standard deviation $s = 1/\sqrt{I}$: the 1σ error on θ. At δ = s, $\chi^2$ has risen by $I s^2 = 1$. This is where the Δχ² = 1 rule comes from. More generally, the Cramér–Rao bound says no unbiased estimate of θ can have a smaller 1σ error than $1/\sqrt{I}$, so $1/\sqrt{I}$ is the best any fit can do, and with Gaussian noise and a locally linear model the fit reaches it.
+
+So $\sqrt{I} \delta\theta = \delta\theta / s$ is the change in θ measured in error bars, or equivalently $\sqrt{\Delta\chi^2}$, the number of σ that separate the two models. Around 1 or more, the data can tell them apart; well below 1, they can't.
+
+*(c) "In quadrature" means the channels add like the sides of a right-angled triangle.* Write each channel's shift in its own noise units, $z_i = \Delta m_i/\sigma_i$. Then
+
+$$\sqrt{\Delta\chi^2} = \sqrt{\sum_i z_i^2},$$
+
+the length of the vector $(z_1, z_2, \dots)$. It's the total separation over all channels, not the shift in any one of them. For example, if 1024 channels each move by 0.1σ, no single channel shows the change, but $\sqrt{1024 \times 0.1^2} = 3.2$, so the band as a whole separates the two models at 3.2σ.
 
 Turn that around and $\sqrt{I(\theta)}$ counts how many distinguishable models there are per unit θ near θ. A prior ∝ $\sqrt{I}$ therefore gives every distinguishable model the same prior weight. It doesn't spend prior mass on values the data can't separate, and it doesn't starve values the data resolve finely.
 
