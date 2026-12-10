@@ -40,6 +40,8 @@ Outputs
     JEFFREYS_CHANNELS (on y)                              λ² grid file for the Jeffreys prior
     results/thick_grid_calibration/thick_grid_sweep.txt   best grid per N
     plots/thick_grid_calibration/thick_grid_vs_N.png
+    plots/<SOURCE_DIR>/lambda_sq_channels.png             channels kept per epoch and band, the combined set,
+                                                          the Jeffreys grid and how many epochs keep each channel
 
 Run:  python3 tools/setup_lambda_sq_properties.py [--yes]
 Every run calibrates from scratch and nothing is read back from
@@ -82,6 +84,7 @@ QU_TEXT_DIR = BASE_DIR / 'files' / SOURCE_DIR / 'QU_text'
 CONFIG_FILE = BASE_DIR / 'source_config.py'
 RESULTS_FILE = BASE_DIR / 'results' / 'thick_grid_calibration' / 'thick_grid_sweep.txt'
 PLOT_FILE = BASE_DIR / 'plots' / 'thick_grid_calibration' / 'thick_grid_vs_N.png'
+CHANNEL_PLOT_FILE = BASE_DIR / 'plots' / SOURCE_DIR / 'lambda_sq_channels.png'
 FREQ_DECIMALS = 0   # channels are matched across epochs and bands after rounding to 1 Hz
 
 # sigma_phi upper limit = SIGMA_PHI_FACTOR x the largest W_max of any channel source; the grid is
@@ -122,12 +125,12 @@ def kept_freqs_hz(data_file):
 
 def channel_sources():
     """{source: channel frequencies (Hz)}: the QU text files (flagged, all epochs combined) and each
-    MEERKAT_BANDS band; MeerKAT L-band if there are neither."""
+    MEERKAT_BANDS band, MeerKAT L-band if there are neither; and {epoch: kept frequencies (Hz)}."""
     sources = {}
     qu_files = sorted(QU_TEXT_DIR.glob('*.txt'))
-    if qu_files:
-        sources['QU_text'] = np.unique(np.round(np.concatenate([kept_freqs_hz(f) for f in qu_files]),
-                                                FREQ_DECIMALS))
+    per_epoch = {f.stem: np.round(kept_freqs_hz(f), FREQ_DECIMALS) for f in qu_files}
+    if per_epoch:
+        sources['QU_text'] = np.unique(np.concatenate(list(per_epoch.values())))
         print(f"QU text: {len(qu_files)} file(s) in {QU_TEXT_DIR}, flagged as the fits flag them")
     for band in MEERKAT_BANDS or []:
         sources[band] = meerkat_channels_ghz([band], MEERKAT_N_CHAN) * 1e9
@@ -135,7 +138,7 @@ def channel_sources():
         warnings.warn(f"No QU text files in {QU_TEXT_DIR} and no MEERKAT_BANDS; using MeerKAT L-band",
                       UserWarning, stacklevel=2)
         sources['L'] = meerkat_channels_ghz(['L'], MEERKAT_N_CHAN) * 1e9
-    return sources
+    return sources, per_epoch
 
 
 def lambda_sq_properties(freq_hz):
@@ -160,8 +163,9 @@ def print_properties(props):
         print(f"{name:10s} {p['n_chan']:5d} {p['freq_GHz'][0]:6.3f}-{p['freq_GHz'][1]:<6.3f} "
               f"{p['lambda_sq'][0]:7.4f}-{p['lambda_sq'][1]:<7.4f} {p['fwhm']:7.1f} {p['max_scale']:9.1f} "
               f"{p['phi_max']:8.0f} {p['w_max']:7.1f}")
-    print("rad/m²: FWHM 2√3/Δλ², max scale π/λ²_min, max |φ| √3/δλ² (Brentjens & de Bruyn 2005); "
-          "W_max (Rudnick & Cotton 2023)")
+    print("rad/m²: FWHM 2√3/Δλ², max scale π/λ²_min, max |φ| √3/δλ² (Brentjens & de Bruyn 2005);\n"
+          "        W_max ≈ 0.67 (1/λ²_min + 1/λ²_max), the widest Gaussian FWHM at half the polarised power "
+          "(Rudnick & Cotton 2023)")
 
 
 # =============================================================================
@@ -345,6 +349,47 @@ def plot_calibration(rows, nsig_fit, nphi_fit, n_sig_env, n_phi_env, sigma_phi):
     print(f"Saved plot: {PLOT_FILE}")
 
 
+def ghz_to_lambda_sq(ghz):
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return (C_LIGHT / (np.asarray(ghz, dtype=float) * 1e9)) ** 2
+
+
+def lambda_sq_to_ghz(l2):
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return C_LIGHT / np.sqrt(np.asarray(l2, dtype=float)) / 1e9
+
+
+def plot_channels(per_epoch, sources, combined, grid_freq):
+    """Channel coverage against frequency: one strip per QU epoch (gaps are flagged channels), per MeerKAT
+    band, all combined and the Jeffreys grid file; below, with QU epochs, how many keep each grid channel."""
+    rows = {**per_epoch, **{k: f for k, f in sources.items() if k != 'QU_text'},
+            'combined': combined, 'Jeffreys grid': grid_freq}
+    fig, axes = plt.subplots(2 if per_epoch else 1, 1, figsize=(10.0, 2.0 + 0.3 * len(rows)), sharex=True,
+                             squeeze=False, gridspec_kw={'height_ratios': [len(rows) + 1, 3] if per_epoch else [1]})
+    ax = axes[0, 0]
+    for i, (name, f) in enumerate(rows.items()):
+        colour = 'black' if name in ('combined', 'Jeffreys grid') else 'C0'
+        ax.plot(f / 1e9, np.full(f.size, i), ls='none', marker='|', ms=7, color=colour)
+    ax.set(yticks=range(len(rows)), ylim=(len(rows) - 0.4, -0.6))
+    ax.set_yticklabels(list(rows), fontsize=8)
+    ax.secondary_xaxis('top', functions=(ghz_to_lambda_sq, lambda_sq_to_ghz)).set_xlabel('λ² (m²)')
+    ax.set_title(f'Channels: {combined.size} combined, {grid_freq.size} in the Jeffreys grid')
+
+    if per_epoch:   # grid channels are the union of the epochs' kept channels
+        kept = [set(f) for f in per_epoch.values()]
+        count = [sum(g in s for s in kept) for g in grid_freq]
+        axes[1, 0].step(grid_freq / 1e9, count, where='mid', color='black', lw=1.2)
+        axes[1, 0].set(ylim=(0, len(kept) + 0.5), ylabel='Epochs keeping\nthe channel')
+        axes[1, 0].grid(alpha=0.3)
+    axes[-1, 0].set_xlabel('Frequency (GHz)')
+
+    fig.tight_layout()
+    CHANNEL_PLOT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(CHANNEL_PLOT_FILE, dpi=150)
+    plt.close(fig)
+    print(f"Saved plot: {CHANNEL_PLOT_FILE}")
+
+
 # =============================================================================
 # SOURCE_CONFIG.PY AND THE λ² GRID FILE
 # =============================================================================
@@ -435,18 +480,23 @@ def main():
     args = parser.parse_args()
 
     # Channels and their λ² properties
-    sources = channel_sources()
+    sources, per_epoch = channel_sources()
     combined = np.unique(np.round(np.concatenate(list(sources.values())), FREQ_DECIMALS))
     label = '+'.join(sources)
+    grid_freq, grid_label = (sources['QU_text'], 'QU_text') if 'QU_text' in sources else (combined, label)
     props = {name: lambda_sq_properties(f) for name, f in sources.items()}
     props['combined'] = {**lambda_sq_properties(combined),
                          'phi_max': min(p['phi_max'] for p in props.values())}   # each source's own channel widths
     print_properties(props)
+    plot_channels(per_epoch, sources, combined, grid_freq)
 
     # Recommended limits: the widest Faraday-thick scale of any source, and the largest measurable |phi|
-    sigma_max = SIGMA_PHI_FACTOR * max(p['w_max'] for name, p in props.items() if name != 'combined')
+    widest = max(sources, key=lambda name: props[name]['w_max'])
+    l2_min, l2_max = props[widest]['lambda_sq']
+    sigma_max = SIGMA_PHI_FACTOR * props[widest]['w_max']
     phi_limit = props['combined']['phi_max']
-    print(f"\nsigma_phi upper limit: {SIGMA_PHI_FACTOR:g} x the largest W_max = {sigma_max:.1f} rad/m²")
+    print(f"\nsigma_phi upper limit: {SIGMA_PHI_FACTOR:g} x W_max of {widest}, with W_max ≈ 0.67 (1/λ²_min + 1/λ²_max) "
+          f"= 0.67 (1/{l2_min:.4f} + 1/{l2_max:.4f}) = {props[widest]['w_max']:.1f}  ->  {sigma_max:.1f} rad/m²")
     print(f"Largest measurable |phi|: {phi_limit:.0f} rad/m² (PHI_MIN / PHI_MAX are narrowed to it, never widened)")
 
     # Thick-component grid, calibrated at the upper limit on every channel
@@ -464,7 +514,7 @@ def main():
     show_changes(changes, text)
     if confirm(args.yes):
         update_config(changes, text)
-        write_grid_file(sources.get('QU_text', combined), 'QU_text' if 'QU_text' in sources else label)
+        write_grid_file(grid_freq, grid_label)
 
 
 if __name__ == "__main__":
