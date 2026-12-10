@@ -17,7 +17,13 @@ where $I(\theta)$ is the Fisher information. $\sqrt{I}$ measures how fast the mo
 
 ### Why the Fisher information does this
 
-Nudge θ by a small amount δθ and the model spectrum changes. The Fisher information is the sum over channels of that change squared, in units of each channel's noise. So $\sqrt{I} \delta\theta$ is how many noise σ the spectrum moves: if it's well above 1, the data can tell θ and θ + δθ apart; if it's well below 1, they can't.
+Let the model predict $m_i(\theta)$ in channel $i$, with Gaussian noise $\sigma_i$, so $\ln\mathcal{L} = -\tfrac{1}{2}\chi^2 = -\tfrac{1}{2}\sum_i (d_i - m_i)^2/\sigma_i^2$.
+
+1. **The Fisher information is a sum of squared slopes.** $\partial\ln\mathcal{L}/\partial\theta = \sum_i (d_i - m_i)  m_i'/\sigma_i^2$. At the true θ, $d_i - m_i$ is the noise: independent between channels, with variance $\sigma_i^2$. Squaring and averaging, the cross terms vanish:
+$$I(\theta) = \sum_i \left(\frac{\partial m_i}{\partial\theta}\right)^2 \frac{1}{\sigma_i^2}.$$
+2. **That is how far apart two nearby models are.** Change θ by δθ, so each channel moves by $\Delta m_i \approx m_i' \delta\theta$. The two model spectra differ by
+$$\Delta\chi^2 = \sum_i \left(\frac{\Delta m_i}{\sigma_i}\right)^2 = I \delta\theta^2, \qquad \sqrt{\Delta\chi^2} = \sqrt{I} \delta\theta.$$
+3. **And that is whether the data can tell them apart.** If the data come from θ, fitting θ + δθ instead worsens the χ² by about Δχ² on average, and Δχ² = 1 is the usual 1σ boundary. So $\sqrt{I} \delta\theta$ is how many σ separate the two models, combining every channel in quadrature (not the shift in any one channel). Equivalently, $1/\sqrt{I}$ is the smallest possible 1σ error on θ (the Cramér–Rao bound), so $\sqrt{I} \delta\theta$ is δθ measured in error bars.
 
 Turn that around and $\sqrt{I(\theta)}$ counts how many distinguishable models there are per unit θ near θ. A prior ∝ $\sqrt{I}$ therefore gives every distinguishable model the same prior weight. It doesn't spend prior mass on values the data can't separate, and it doesn't starve values the data resolve finely.
 
