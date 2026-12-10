@@ -38,10 +38,11 @@ Outputs
     source_config.py (on y): SIGMA_PHI_PRIOR upper limit, PHI_MIN / PHI_MAX if narrowed,
                              THICK_NSIG_FIT, THICK_NPHI_FIT and LAMBDA_SQ_SETUP (the channels used)
     JEFFREYS_CHANNELS (on y)                              λ² grid file for the Jeffreys prior
-    results/thick_grid_calibration/thick_grid_sweep.txt   best grid per N
-    plots/thick_grid_calibration/thick_grid_vs_N.png
-    plots/<SOURCE_DIR>/lambda_sq_channels.png             channels kept per epoch and band, the combined set,
-                                                          the Jeffreys grid and how many epochs keep each channel
+    results/prior_calibration_diagnostics/thick_grid_sweep.txt   best grid per N
+    plots/prior_calibration_diagnostics/thick_grid_vs_N.png
+    plots/prior_calibration_diagnostics/channels_and_sigma_phi_prior.png
+        channels kept per epoch and band and combined, how many epochs keep each channel, and the
+        Jeffreys sigma_phi prior on each channel set at the new upper limit
 
 Run:  python3 tools/setup_lambda_sq_properties.py [--yes]
 Every run calibrates from scratch and nothing is read back from
@@ -73,8 +74,9 @@ sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'scripts'),
 
 from faraday_utils import ThickComponent, C_LIGHT, meerkat_channels_ghz
 from faraday_data import DataLoader, load_flagging_config
+from faraday_model import JeffreysSigmaPrior, _get_prior_bounds
 from source_config import (BASE_DIR, SOURCE_DIR, CENTRAL_FREQ_GHZ, FLAGGING_CONFIG_FILE, PHI_MIN, PHI_MAX,
-                           MEERKAT_BANDS, MEERKAT_N_CHAN, SIGMA_PHI_PRIOR, JEFFREYS_CHANNELS)
+                           MEERKAT_BANDS, MEERKAT_N_CHAN, SIGMA_PHI_PRIOR, JEFFREYS_CHANNELS, N_PRIOR)
 
 
 # =============================================================================
@@ -82,10 +84,11 @@ from source_config import (BASE_DIR, SOURCE_DIR, CENTRAL_FREQ_GHZ, FLAGGING_CONF
 # =============================================================================
 QU_TEXT_DIR = BASE_DIR / 'files' / SOURCE_DIR / 'QU_text'
 CONFIG_FILE = BASE_DIR / 'source_config.py'
-RESULTS_FILE = BASE_DIR / 'results' / 'thick_grid_calibration' / 'thick_grid_sweep.txt'
-PLOT_FILE = BASE_DIR / 'plots' / 'thick_grid_calibration' / 'thick_grid_vs_N.png'
-CHANNEL_PLOT_FILE = BASE_DIR / 'plots' / SOURCE_DIR / 'lambda_sq_channels.png'
+RESULTS_FILE = BASE_DIR / 'results' / 'prior_calibration_diagnostics' / 'thick_grid_sweep.txt'
+PLOT_FILE = BASE_DIR / 'plots' / 'prior_calibration_diagnostics' / 'thick_grid_vs_N.png'
+CHANNEL_PLOT_FILE = BASE_DIR / 'plots' / 'prior_calibration_diagnostics' / 'channels_and_sigma_phi_prior.png'
 FREQ_DECIMALS = 0   # channels are matched across epochs and bands after rounding to 1 Hz
+PRIOR_N = (2.0, 5.0, 20.0, 50.0)   # super-Gaussian orders whose Jeffreys σ_φ prior is plotted (those inside N_PRIOR)
 
 # sigma_phi upper limit = SIGMA_PHI_FACTOR x the largest W_max of any channel source; the grid is
 # calibrated there (the hardest case), with phi_peak = the largest |phi| the priors allow
@@ -359,31 +362,53 @@ def lambda_sq_to_ghz(l2):
         return C_LIGHT / np.sqrt(np.asarray(l2, dtype=float)) / 1e9
 
 
-def plot_channels(per_epoch, sources, combined, grid_freq):
-    """Channel coverage against frequency: one strip per QU epoch (gaps are flagged channels), per MeerKAT
-    band, all combined and the Jeffreys grid file; below, with QU epochs, how many keep each grid channel."""
-    rows = {**per_epoch, **{k: f for k, f in sources.items() if k != 'QU_text'},
-            'combined': combined, 'Jeffreys grid': grid_freq}
-    fig, axes = plt.subplots(2 if per_epoch else 1, 1, figsize=(10.0, 2.0 + 0.3 * len(rows)), sharex=True,
-                             squeeze=False, gridspec_kw={'height_ratios': [len(rows) + 1, 3] if per_epoch else [1]})
-    ax = axes[0, 0]
+def prior_Ns():
+    """The N values whose Jeffreys prior is plotted: PRIOR_N inside N_PRIOR (its bounds if none are), or the fixed N."""
+    if N_PRIOR[0] == 'fixed':
+        return [float(N_PRIOR[1])]
+    lo, hi = _get_prior_bounds(N_PRIOR)
+    return [N for N in PRIOR_N if lo <= N <= hi] or sorted({float(lo), float(hi)})
+
+
+def plot_channels_and_prior(per_epoch, sources, combined, sigma_max, grid_label):
+    """Top: channel coverage against frequency, one strip per QU epoch (gaps are flagged channels), per
+    MeerKAT band and all combined; with QU epochs, how many keep each channel. Bottom: the Jeffreys σ_φ
+    prior (uniform weights) on each channel set, one panel per N."""
+    rows = {**per_epoch, **{k: f for k, f in sources.items() if k != 'QU_text'}, 'combined': combined}
+    heights = [1.5 + 0.3 * len(rows) + (1.2 if per_epoch else 0.0), 3.5]
+    fig = plt.figure(figsize=(10.0, sum(heights)), layout='constrained')
+    top, bottom = fig.subfigures(2, 1, height_ratios=heights)
+
+    # Channels
+    axes = top.subplots(2 if per_epoch else 1, 1, sharex=True, squeeze=False,
+                        gridspec_kw={'height_ratios': [len(rows) + 1, 3] if per_epoch else [1]})[:, 0]
     for i, (name, f) in enumerate(rows.items()):
-        colour = 'black' if name in ('combined', 'Jeffreys grid') else 'C0'
-        ax.plot(f / 1e9, np.full(f.size, i), ls='none', marker='|', ms=7, color=colour)
-    ax.set(yticks=range(len(rows)), ylim=(len(rows) - 0.4, -0.6))
-    ax.set_yticklabels(list(rows), fontsize=8)
-    ax.secondary_xaxis('top', functions=(ghz_to_lambda_sq, lambda_sq_to_ghz)).set_xlabel('λ² (m²)')
-    ax.set_title(f'Channels: {combined.size} combined, {grid_freq.size} in the Jeffreys grid')
-
-    if per_epoch:   # grid channels are the union of the epochs' kept channels
+        axes[0].plot(f / 1e9, np.full(f.size, i), ls='none', marker='|', ms=7,
+                     color='black' if name == 'combined' else 'C0')
+    axes[0].set(yticks=range(len(rows)), ylim=(len(rows) - 0.4, -0.6),
+                title=f'Channels: {combined.size} combined')
+    axes[0].set_yticklabels(list(rows), fontsize=8)
+    axes[0].secondary_xaxis('top', functions=(ghz_to_lambda_sq, lambda_sq_to_ghz)).set_xlabel('λ² (m²)')
+    if per_epoch:
         kept = [set(f) for f in per_epoch.values()]
-        count = [sum(g in s for s in kept) for g in grid_freq]
-        axes[1, 0].step(grid_freq / 1e9, count, where='mid', color='black', lw=1.2)
-        axes[1, 0].set(ylim=(0, len(kept) + 0.5), ylabel='Epochs keeping\nthe channel')
-        axes[1, 0].grid(alpha=0.3)
-    axes[-1, 0].set_xlabel('Frequency (GHz)')
+        count = [sum(g in s for s in kept) for g in sources['QU_text']]
+        axes[1].step(sources['QU_text'] / 1e9, count, where='mid', color='black', lw=1.2)
+        axes[1].set(ylim=(0, len(kept) + 0.5), ylabel='Epochs keeping\nthe channel')
+    axes[-1].set_xlabel('Frequency (GHz)')
 
-    fig.tight_layout()
+    # Jeffreys σ_φ prior on each channel set
+    sets = {**sources, **({'combined': combined} if len(sources) > 1 else {})}
+    for ax, N in zip(bottom.subplots(1, len(prior_Ns()), squeeze=False)[0], prior_Ns()):
+        for i, (name, f) in enumerate(sets.items()):
+            prior = JeffreysSigmaPrior((C_LIGHT / f) ** 2, np.ones(f.size), (N, N), sigma_max)
+            ax.plot(prior.sigma_grid, prior.pdf_nodes[0], lw=1.5, label=name,
+                    color='black' if name == 'combined' else f'C{i}')
+        ax.set(title=f'N = {N:g}', xlabel='σ_φ (rad/m²)', xlim=(0, sigma_max), ylim=(0, None))
+    bottom.axes[0].set_ylabel('p(σ_φ | N)')
+    bottom.axes[0].legend(fontsize=8, frameon=False)
+    bottom.suptitle(f'Jeffreys σ_φ prior on [0, {sigma_max:.1f}] rad/m² (uniform weights); '
+                    f'the JEFFREYS_CHANNELS file holds the {grid_label} channels', fontsize=10)
+
     CHANNEL_PLOT_FILE.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(CHANNEL_PLOT_FILE, dpi=150)
     plt.close(fig)
@@ -488,7 +513,6 @@ def main():
     props['combined'] = {**lambda_sq_properties(combined),
                          'phi_max': min(p['phi_max'] for p in props.values())}   # each source's own channel widths
     print_properties(props)
-    plot_channels(per_epoch, sources, combined, grid_freq)
 
     # Recommended limits: the widest Faraday-thick scale of any source, and the largest measurable |phi|
     widest = max(sources, key=lambda name: props[name]['w_max'])
@@ -498,6 +522,7 @@ def main():
     print(f"\nsigma_phi upper limit: {SIGMA_PHI_FACTOR:g} x W_max of {widest}, with W_max ≈ 0.67 (1/λ²_min + 1/λ²_max) "
           f"= 0.67 (1/{l2_min:.4f} + 1/{l2_max:.4f}) = {props[widest]['w_max']:.1f}  ->  {sigma_max:.1f} rad/m²")
     print(f"Largest measurable |phi|: {phi_limit:.0f} rad/m² (PHI_MIN / PHI_MAX are narrowed to it, never widened)")
+    plot_channels_and_prior(per_epoch, sources, combined, sigma_max, grid_label)
 
     # Thick-component grid, calibrated at the upper limit on every channel
     lambda_sq = np.sort((C_LIGHT / combined) ** 2)

@@ -79,7 +79,7 @@ Run from any directory; paths are resolved from `BASE_DIR` in `source_config.py`
 |---|---|
 | `run_spinifex.py` | Ionospheric RMs from spinifex in a window around each epoch (position and time read from the QU text headers). |
 | `compare_models.py` | Evidence-based model selection: simplest model within $\Delta \ln Z \leq 10$ of the best. Stops if an epoch's thick-component models used different σ_φ priors. |
-| `setup_lambda_sq_properties.py` | Everything that depends on the channels (step 7): λ² properties, σ_φ and φ limits, the thick-component integration grid and the Jeffreys λ² grid file; offers to update `source_config.py`. Writes `results/`, `plots/thick_grid_calibration/` and `plots/target/lambda_sq_channels.png` (channels kept per epoch and band, and in the Jeffreys grid). |
+| `setup_lambda_sq_properties.py` | Everything that depends on the channels (step 7): λ² properties, σ_φ and φ limits, the thick-component integration grid and the Jeffreys λ² grid file; offers to update `source_config.py`. Writes `results/` and `plots/prior_calibration_diagnostics/`: the grid calibration and the channels kept per epoch and band with the Jeffreys σ_φ prior on each. |
 | `plot_sigma_phi_prior.py` | Jeffreys σ_φ prior on the shared λ² grid against each epoch's own flagged channels, at a few N, with no fitting; writes `plots/target/sigma_phi_prior_diagnostic.png` and a table of the largest CDF difference per epoch. Run after `setup_lambda_sq_properties.py`. |
 | `plot_s_components.py` | Time series of S-component parameters (iono-corrected RM) for one model type. |
 | `run_all_model.sh`, `run_best_models.sh` | Batch runners (above). |
