@@ -19,9 +19,9 @@ where $I(\theta)$ is the Fisher information. $\sqrt{I}$ measures how fast the mo
 
 Let the model predict $m_i(\theta)$ in channel $i$, with Gaussian noise $\sigma_i$, so $\ln\mathcal{L} = -\tfrac{1}{2}\chi^2 = -\tfrac{1}{2}\sum_i (d_i - m_i)^2/\sigma_i^2$.
 
-1. **The Fisher information is a sum of squared slopes.** $\partial\ln\mathcal{L}/\partial\theta = \sum_i (d_i - m_i)  m_i'/\sigma_i^2$. At the true θ, $d_i - m_i$ is the noise: independent between channels, with variance $\sigma_i^2$. Squaring and averaging, the cross terms vanish:
+1. **The Fisher information is a sum of squared slopes.** $\partial\ln\mathcal{L}/\partial\theta = \sum_i (d_i - m_i) \frac{\partial m_i}{\partial\theta} \frac{1}{\sigma_i^2}$. At the true θ, $d_i - m_i$ is the noise: independent between channels, with variance $\sigma_i^2$. Squaring and averaging, the cross terms vanish:
 $$I(\theta) = \sum_i \left(\frac{\partial m_i}{\partial\theta}\right)^2 \frac{1}{\sigma_i^2}.$$
-2. **That is how far apart two nearby models are.** Change θ by δθ, so each channel moves by $\Delta m_i \approx m_i' \delta\theta$. The two model spectra differ by
+2. **That is how far apart two nearby models are.** Change θ by δθ, so each channel moves by $\Delta m_i \approx \frac{\partial m_i}{\partial\theta} \delta\theta$. The two model spectra differ by
 $$\Delta\chi^2 = \sum_i \left(\frac{\Delta m_i}{\sigma_i}\right)^2 = I \delta\theta^2, \qquad \sqrt{\Delta\chi^2} = \sqrt{I} \delta\theta.$$
 3. **And that is whether the data can tell them apart.** If the data come from θ, fitting θ + δθ instead worsens the χ² by about Δχ² on average, and Δχ² = 1 is the usual 1σ boundary. So $\sqrt{I} \delta\theta$ is how many σ separate the two models, combining every channel in quadrature (not the shift in any one channel). Equivalently, $1/\sqrt{I}$ is the smallest possible 1σ error on θ (the Cramér–Rao bound), so $\sqrt{I} \delta\theta$ is δθ measured in error bars.
 
@@ -76,21 +76,21 @@ $$P(\lambda^2) = p_0 e^{2i(\psi_0 + \phi_\text{peak}\lambda^2)} g_N(\sigma_\phi\
 
 where $g_N(x) = \int f_N(t)\cos(2tx) dt$ is the transform of the unit-width profile $f_N(t) = e^{-|t|^N/2}/C_N$ (unit integral). Because the profile is symmetric, $g_N$ is real.
 
-With Gaussian noise of variance $\sigma_{Q,i}^2$ and $\sigma_{U,i}^2$ in channel $i$, the Fisher information for σ_φ is
+Write $x = \sigma_\phi\lambda^2$. By the chain rule, $\partial g_N/\partial\sigma_\phi = \lambda^2   dg_N/dx$, so $\partial P_i/\partial\sigma_\phi = p_0 e^{2i(\psi_0 + \phi_\text{peak}\lambda_i^2)} \lambda_i^2 (dg_N/dx)$. With Gaussian noise of variance $\sigma_{Q,i}^2$ and $\sigma_{U,i}^2$ in channel $i$, the Fisher information for σ_φ is
 
-$$I(\sigma_\phi) = \sum_i w_i \left|\frac{\partial P_i}{\partial \sigma_\phi}\right|^2 = p_0^2 \sum_i w_i \lambda_i^4 g_N'(\sigma_\phi\lambda_i^2)^2, \qquad w_i = \frac{2}{\sigma_{Q,i}^2 + \sigma_{U,i}^2}.$$
+$$I(\sigma_\phi) = \sum_i w_i \left|\frac{\partial P_i}{\partial \sigma_\phi}\right|^2 = p_0^2 \sum_i w_i \lambda_i^4 \left(\frac{dg_N}{dx}\right)^2_{x = \sigma_\phi\lambda_i^2}, \qquad w_i = \frac{2}{\sigma_{Q,i}^2 + \sigma_{U,i}^2}.$$
 
 This is exact when $\sigma_Q = \sigma_U$ in each channel. The phase factor has modulus 1 and p₀² is a constant, so both drop out on normalisation:
 
-$$\boxed{\;\pi(\sigma_\phi \mid N) \propto \Big[\sum_i w_i \lambda_i^4 g_N'(\sigma_\phi\lambda_i^2)^2\Big]^{1/2}, \qquad 0 \le \sigma_\phi \le \sigma_\text{max}\;}$$
+$$\boxed{\pi(\sigma_\phi \mid N) \propto \Big[\sum_i w_i \lambda_i^4 \left(\frac{dg_N}{dx}\right)^2_{x = \sigma_\phi\lambda_i^2}\Big]^{1/2}, \qquad 0 \le \sigma_\phi \le \sigma_\text{max}}$$
 
 The prior depends only on the channels $\lambda_i^2$, the shape of the weights $w_i$ (not their scale), N and σ_max. The derivative of the response is
 
-$$g_N'(x) = -4\int_0^\infty t f_N(t) \sin(2tx) dt,$$
+$$\frac{dg_N}{dx} = -4\int_0^\infty t f_N(t) \sin(2tx) dt,$$
 
 which depends only on N and x, not on the band. Three limits explain the prior's shape:
 
-| Case | $g_N'(x)$ | Prior |
+| Case | $dg_N/dx$ | Prior |
 |---|---|---|
 | σ_φ → 0 (any N) | $\approx -4\langle t^2\rangle x$ | $\propto \sigma_\phi$: zero at σ_φ = 0, rising linearly |
 | N = 2 (Gaussian) | $-4x e^{-2x^2}$ | $\propto \sigma_\phi [\sum_i w_i \lambda_i^8 e^{-4\sigma_\phi^2\lambda_i^4}]^{1/2}$: peaks near $1/(2\lambda^2_\text{max})$, then falls exponentially |
@@ -100,7 +100,7 @@ The last row is why σ_max matters. For slab-like components the tail isn't norm
 
 ## 4. How we compute it
 
-Apart from N = 2, $g_N'$ has no closed form, so the prior is computed numerically on a grid. It's computed once per fit setup, before sampling, and is the same for every likelihood call. Nothing is fitted or estimated from the data: the grid is just a way to evaluate the boxed formula above.
+Apart from N = 2, $dg_N/dx$ has no closed form, so the prior is computed numerically on a grid. It's computed once per fit setup, before sampling, and is the same for every likelihood call. Nothing is fitted or estimated from the data: the grid is just a way to evaluate the boxed formula above.
 
 **What a node is.** A node is one grid point where the prior is computed exactly. Evaluating the formula is too slow to do at every sampler step, so the code computes it once at a fixed set of values and builds a lookup table:
 
@@ -110,15 +110,15 @@ Apart from N = 2, $g_N'$ has no closed form, so the prior is computed numericall
 
 When the sampler asks for an N or σ_φ that falls between nodes, which it nearly always does, the value is interpolated from the neighbouring nodes. More nodes make the table finer and slower to build. The defaults are far finer than the prior's own structure, so interpolation adds a negligible error.
 
-The $g_N'$ table in §4.1 works the same way, with 4096 x nodes.
+The $dg_N/dx$ table in §4.1 works the same way, with 4096 x nodes.
 
-### 4.1 Tabulating $g_N'$ (`thick_response_derivative_table`)
+### 4.1 Tabulating $dg_N/dx$ (`thick_response_derivative_table`)
 
 - **x grid.** 4096 points, evenly spaced on $[0, x_\text{max}]$ with $x_\text{max} = \sigma_\text{max} \lambda^2_\text{max}$, the largest σ_φ λ² any channel can reach.
 - **t grid.** One shared grid for every N, integrated with the trapezoid rule:
   - It runs to $t_\text{max} = 80^{1/N_\text{min}}$, where the profile has fallen below $e^{-40}$ for the smallest N.
   - Its step is $\min(\pi/(16 x_\text{max}),\ 1/(40 N_\text{max}))$. That resolves $\sin(2tx)$ at the largest x and the sharp profile edge of the largest N.
-- **Output.** A table $g_N'(x)$ of shape (N nodes × 4096). The N = 2 row reproduces $-4x e^{-2x^2}$, which is a useful check.
+- **Output.** A table of $dg_N/dx$ of shape (N nodes × 4096). The N = 2 row reproduces $-4x e^{-2x^2}$, which is a useful check.
 
 ### 4.2 The prior on (N, σ_φ) nodes (`JeffreysSigmaPrior`)
 
@@ -129,8 +129,8 @@ The $g_N'$ table in §4.1 works the same way, with 4096 x nodes.
 | `SIGMA_PHI_PRIOR` | `('jeffreys', σ_max, JEFFREYS_CHANNELS)` | σ_max and which channels to use (§5) |
 
 At each N node, the code:
-1. Interpolates the $g_N'$ table at $\sigma_\phi\lambda_i^2$ for every σ_φ node and every channel.
-2. Forms the density $[\sum_i w_i\lambda_i^4 g_N'^2]^{1/2}$.
+1. Interpolates the $dg_N/dx$ table at $\sigma_\phi\lambda_i^2$ for every σ_φ node and every channel.
+2. Forms the density $[\sum_i w_i\lambda_i^4 (dg_N/dx)^2]^{1/2}$.
 3. Integrates it with the trapezoid rule to get the CDF, then normalises the density and CDF to 1.
 
 The result is one tabulated pdf and CDF per N node.
