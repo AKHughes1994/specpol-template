@@ -122,8 +122,8 @@ NU_REF_GHZ = 1.3
 #   SIM_BANDS          MeerKAT bands for this simulation, e.g. ['L', 'S4']
 #   MEERKAT_BANDS      the default bands in source_config.py (MEERKAT_N_CHAN channels per band)
 #   FREQ_RANGE / N_CHANNELS in run_test_scenario (SECTION 2)
-USE_DATA_CHANNELS = False
-SIM_BANDS = None
+USE_DATA_CHANNELS = False   # True: simulate on your data's channels (if QU text files exist)
+SIM_BANDS = None            # None: use the default MEERKAT_BANDS in source_config.py; or e.g. ['L', 'S4']
 QU_TEXT_DIR = BASE_DIR / 'files' / SOURCE_DIR / 'QU_text'
 
 QU_FILES = sorted(QU_TEXT_DIR.glob('*.txt')) if USE_DATA_CHANNELS else []
@@ -1903,7 +1903,7 @@ def run_test_scenario():
 
     # --- APPLY PRIORS TO EACH COMPONENT ---
 
-    priors = {'tied_phi_rm': ('uniform', phi_min, phi_max)}
+    priors = {'tied_phi_rm': ('uniform', phi_min, phi_max)} if TIE_RM else {}   # shared phi_rm only when tying
 
     # Mixed S/T fits: the first S component's phi_rm can be confined
     # (MIXED_ST_CONSTRAINED_PHI_RM in source_config.py; None = full range)
