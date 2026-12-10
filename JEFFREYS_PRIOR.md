@@ -17,7 +17,7 @@ where $I(\theta)$ is the Fisher information. $\sqrt{I}$ measures how fast the mo
 
 ### Why the Fisher information does this
 
-Nudge θ by a small amount δθ and the model spectrum changes. The Fisher information is the sum over channels of that change squared, in units of each channel's noise. So $\sqrt{I}\,\delta\theta$ is how many noise σ the spectrum moves: if it's well above 1, the data can tell θ and θ + δθ apart; if it's well below 1, they can't.
+Nudge θ by a small amount δθ and the model spectrum changes. The Fisher information is the sum over channels of that change squared, in units of each channel's noise. So $\sqrt{I} \delta\theta$ is how many noise σ the spectrum moves: if it's well above 1, the data can tell θ and θ + δθ apart; if it's well below 1, they can't.
 
 Turn that around and $\sqrt{I(\theta)}$ counts how many distinguishable models there are per unit θ near θ. A prior ∝ $\sqrt{I}$ therefore gives every distinguishable model the same prior weight. It doesn't spend prior mass on values the data can't separate, and it doesn't starve values the data resolve finely.
 
@@ -64,30 +64,30 @@ We don't use the joint Jeffreys prior over every parameter of a component. That 
 
 ## 3. The prior for a super-Gaussian thick component
 
-The FDF of a thick component is a super-Gaussian of order N and width σ_φ, normalised so $\int |F(\phi)|\,d\phi = p_0$. Its polarisation is
+The FDF of a thick component is a super-Gaussian of order N and width σ_φ, normalised so $\int |F(\phi)| d\phi = p_0$. Its polarisation is
 
-$$P(\lambda^2) = p_0\,e^{2i(\psi_0 + \phi_\text{peak}\lambda^2)}\,g_N(\sigma_\phi\lambda^2),$$
+$$P(\lambda^2) = p_0 e^{2i(\psi_0 + \phi_\text{peak}\lambda^2)} g_N(\sigma_\phi\lambda^2),$$
 
-where $g_N(x) = \int f_N(t)\cos(2tx)\,dt$ is the transform of the unit-width profile $f_N(t) = e^{-|t|^N/2}/C_N$ (unit integral). Because the profile is symmetric, $g_N$ is real.
+where $g_N(x) = \int f_N(t)\cos(2tx) dt$ is the transform of the unit-width profile $f_N(t) = e^{-|t|^N/2}/C_N$ (unit integral). Because the profile is symmetric, $g_N$ is real.
 
 With Gaussian noise of variance $\sigma_{Q,i}^2$ and $\sigma_{U,i}^2$ in channel $i$, the Fisher information for σ_φ is
 
-$$I(\sigma_\phi) = \sum_i w_i \left|\frac{\partial P_i}{\partial \sigma_\phi}\right|^2 = p_0^2 \sum_i w_i\,\lambda_i^4\,g_N'(\sigma_\phi\lambda_i^2)^2, \qquad w_i = \frac{2}{\sigma_{Q,i}^2 + \sigma_{U,i}^2}.$$
+$$I(\sigma_\phi) = \sum_i w_i \left|\frac{\partial P_i}{\partial \sigma_\phi}\right|^2 = p_0^2 \sum_i w_i \lambda_i^4 g_N'(\sigma_\phi\lambda_i^2)^2, \qquad w_i = \frac{2}{\sigma_{Q,i}^2 + \sigma_{U,i}^2}.$$
 
 This is exact when $\sigma_Q = \sigma_U$ in each channel. The phase factor has modulus 1 and p₀² is a constant, so both drop out on normalisation:
 
-$$\boxed{\;\pi(\sigma_\phi \mid N) \propto \Big[\sum_i w_i\,\lambda_i^4\,g_N'(\sigma_\phi\lambda_i^2)^2\Big]^{1/2}, \qquad 0 \le \sigma_\phi \le \sigma_\text{max}\;}$$
+$$\boxed{\;\pi(\sigma_\phi \mid N) \propto \Big[\sum_i w_i \lambda_i^4 g_N'(\sigma_\phi\lambda_i^2)^2\Big]^{1/2}, \qquad 0 \le \sigma_\phi \le \sigma_\text{max}\;}$$
 
 The prior depends only on the channels $\lambda_i^2$, the shape of the weights $w_i$ (not their scale), N and σ_max. The derivative of the response is
 
-$$g_N'(x) = -4\int_0^\infty t\,f_N(t)\,\sin(2tx)\,dt,$$
+$$g_N'(x) = -4\int_0^\infty t f_N(t) \sin(2tx) dt,$$
 
 which depends only on N and x, not on the band. Three limits explain the prior's shape:
 
 | Case | $g_N'(x)$ | Prior |
 |---|---|---|
 | σ_φ → 0 (any N) | $\approx -4\langle t^2\rangle x$ | $\propto \sigma_\phi$: zero at σ_φ = 0, rising linearly |
-| N = 2 (Gaussian) | $-4x\,e^{-2x^2}$ | $\propto \sigma_\phi\,[\sum_i w_i \lambda_i^8 e^{-4\sigma_\phi^2\lambda_i^4}]^{1/2}$: peaks near $1/(2\lambda^2_\text{max})$, then falls exponentially |
+| N = 2 (Gaussian) | $-4x e^{-2x^2}$ | $\propto \sigma_\phi [\sum_i w_i \lambda_i^8 e^{-4\sigma_\phi^2\lambda_i^4}]^{1/2}$: peaks near $1/(2\lambda^2_\text{max})$, then falls exponentially |
 | large N (slab-like) | $\sim \cos(2x)/x$ | tail falls only as $1/\sigma_\phi$ |
 
 The last row is why σ_max matters. For slab-like components the tail isn't normalisable on its own, so σ_max sets how much prior mass sits at large widths. `scripts/setup_lambda_sq_properties.py` sets it to `SIGMA_PHI_FACTOR` (2) × W_max of the widest band, where W_max ≈ 0.67 (1/λ²_min + 1/λ²_max) is the widest Faraday-thick structure the band is sensitive to (Rudnick & Cotton 2023).
@@ -108,11 +108,11 @@ The $g_N'$ table in §4.1 works the same way, with 4096 x nodes.
 
 ### 4.1 Tabulating $g_N'$ (`thick_response_derivative_table`)
 
-- **x grid.** 4096 points, evenly spaced on $[0, x_\text{max}]$ with $x_\text{max} = \sigma_\text{max}\,\lambda^2_\text{max}$, the largest σ_φ λ² any channel can reach.
+- **x grid.** 4096 points, evenly spaced on $[0, x_\text{max}]$ with $x_\text{max} = \sigma_\text{max} \lambda^2_\text{max}$, the largest σ_φ λ² any channel can reach.
 - **t grid.** One shared grid for every N, integrated with the trapezoid rule:
   - It runs to $t_\text{max} = 80^{1/N_\text{min}}$, where the profile has fallen below $e^{-40}$ for the smallest N.
-  - Its step is $\min(\pi/(16\,x_\text{max}),\ 1/(40\,N_\text{max}))$. That resolves $\sin(2tx)$ at the largest x and the sharp profile edge of the largest N.
-- **Output.** A table $g_N'(x)$ of shape (N nodes × 4096). The N = 2 row reproduces $-4x\,e^{-2x^2}$, which is a useful check.
+  - Its step is $\min(\pi/(16 x_\text{max}),\ 1/(40 N_\text{max}))$. That resolves $\sin(2tx)$ at the largest x and the sharp profile edge of the largest N.
+- **Output.** A table $g_N'(x)$ of shape (N nodes × 4096). The N = 2 row reproduces $-4x e^{-2x^2}$, which is a useful check.
 
 ### 4.2 The prior on (N, σ_φ) nodes (`JeffreysSigmaPrior`)
 
