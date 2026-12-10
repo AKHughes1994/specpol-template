@@ -92,7 +92,7 @@ print(f"Output directory: {output_dir.absolute()}")
 
 # THIN SCREEN COMPONENTS (S1, S2, ...)
 THIN_COMPONENTS = [
-    {'p0': 0.03, 'psi_0_deg': -17, 'phi_rm': -4.5, 'spectral_index': -0.6, 'I_frac': 0.5},  # S1 (e.g., ISM)
+    {'p0': 0.03, 'psi_0_deg': -17, 'phi_rm': -4.5}# 'spectral_index': -0.6, 'I_frac': 0.5},  # S1 (e.g., ISM)
 #     {'p0': 0.02, 'psi_0_deg': 37, 'phi_rm': 30.0, 'spectral_index': -0.4, 'I_frac': 0.5},    # S2 (e.g., Jet)
 ]
 
@@ -105,7 +105,7 @@ POWERLAW_COMPONENTS = [
 # THICK SCREEN COMPONENTS (T1, T2, ...)
 THICK_COMPONENTS = [
 #    {'p0': 0.006, 'psi_0_deg': 62.4, 'phi_peak': -88.0, 'sigma_phi': 20.8, 'N': 15.6},  # T1 (e.g., Source)
-    {'p0': 0.03, 'psi_0_deg': -90.0, 'phi_peak': 40.0, 'sigma_phi':23, 'N': 30, 'spectral_index': -0.3, 'I_frac': 0.5},  # T2 (e.g., Jet)
+    {'p0': 0.03, 'psi_0_deg': -90.0, 'phi_peak': 40.0, 'sigma_phi':40, 'N': 30} # 'spectral_index': -0.3, 'I_frac': 0.5},  # T2 (e.g., Jet)
 ]
 
 # MODEL TO FIT
@@ -129,8 +129,8 @@ NU_REF_GHZ = 1.3
 #                      a band earlier in the list are dropped, so overlaps (UHF/L, S0-S4) count once
 #   USE_DATA_CHANNELS  every channel in your QU text files (files/<SOURCE_DIR>/QU_text/*.txt, all epochs)
 #   FREQ_RANGE / N_CHANNELS in run_test_scenario (SECTION 2)
-MEERKAT_BANDS = None
-MEERKAT_N_CHAN = 1024
+MEERKAT_BANDS = ['L', 'S0']  # e.g., ['UHF', 'L', 'S0', 'S1', 'S2', 'S3', 'S4']
+MEERKAT_N_CHAN = 1024   
 USE_DATA_CHANNELS = True
 QU_TEXT_DIR = BASE_DIR / 'files' / SOURCE_DIR / 'QU_text'
 
