@@ -51,7 +51,7 @@ The difference between the two model spectra, in noise units and summed over cha
 
 $$\Delta\chi^2 = \sum_i \frac{(\Delta m_i)^2}{\sigma_i^2} = \delta\theta^2 \sum_i \frac{1}{\sigma_i^2}\left(\frac{\partial m_i}{\partial\theta}\right)^2 = I(\theta) \delta\theta^2, \qquad \text{so} \qquad \sqrt{\Delta\chi^2} = \sqrt{I(\theta)} \delta\theta.$$
 
-**Step 5: that is whether the data can tell them apart.** Three facts turn $\sqrt{I} \delta\theta$ into a statement about what the data can distinguish.
+**Step 5: that is whether the data can tell them apart.** Two facts turn $\sqrt{I} \delta\theta$ into a statement about what the data can distinguish.
 
 *(a) Fitting the wrong value worsens the χ² by Δχ² on average.* Let the data come from θ, so $d_i - m_i(\theta) = n_i$ and $d_i - m_i(\theta + \delta\theta) = n_i - \Delta m_i$. The χ² of the wrong value minus the χ² of the right one is
 
@@ -61,23 +61,35 @@ Averaged over the noise, $E[n_i] = 0$ removes the first term, leaving
 
 $$E\left[\chi^2(\theta + \delta\theta) - \chi^2(\theta)\right] = \sum_i \frac{(\Delta m_i)^2}{\sigma_i^2} = \Delta\chi^2 = I \delta\theta^2.$$
 
-*(b) Δχ² = 1 is the 1σ boundary, and the 1σ error is $1/\sqrt{I}$.* Let $\hat\theta$ be the best fit. Over the small range the data allow, the model is close to linear in θ, so the same algebra as Step 4 gives
+*(b) The 1σ error on θ is $1/\sqrt{I}$.* Let $\hat\theta$ be the best fit and $r_i = d_i - m_i(\hat\theta)$ its residuals. Step a small δ away from it. To first order the model moves by $\frac{\partial m_i}{\partial\theta}\delta$, so the residuals become $r_i - \frac{\partial m_i}{\partial\theta}\delta$ and
+
+$$\chi^2(\hat\theta + \delta) = \sum_i \frac{1}{\sigma_i^2}\left(r_i - \frac{\partial m_i}{\partial\theta}\delta\right)^2.$$
+
+Expand the square:
+
+$$\chi^2(\hat\theta + \delta) = \sum_i \frac{r_i^2}{\sigma_i^2} - 2\delta\sum_i \frac{r_i}{\sigma_i^2}\frac{\partial m_i}{\partial\theta} + \delta^2\sum_i \frac{1}{\sigma_i^2}\left(\frac{\partial m_i}{\partial\theta}\right)^2.$$
+
+Take the three terms in turn:
+
+- The first is $\chi^2_\text{min}$, the χ² of the best fit.
+- The second is zero. The best fit minimises χ², so $\partial\chi^2/\partial\theta = -2\sum_i \frac{r_i}{\sigma_i^2}\frac{\partial m_i}{\partial\theta} = 0$ there.
+- The third is $I \delta^2$, from Step 3.
+
+So
 
 $$\chi^2(\hat\theta + \delta) = \chi^2_\text{min} + I \delta^2.$$
 
 The likelihood is $\mathcal{L} \propto e^{-\chi^2/2}$, so
 
-$$\mathcal{L}(\hat\theta + \delta) \propto \exp\left(-\frac{I \delta^2}{2}\right) = \exp\left(-\frac{\delta^2}{2 s^2}\right), \qquad s = \frac{1}{\sqrt{I}}.$$
+$$\mathcal{L}(\hat\theta + \delta) \propto \exp\left(-\frac{I \delta^2}{2}\right).$$
 
-That is a Gaussian in δ with standard deviation $s = 1/\sqrt{I}$: the 1σ error on θ. At δ = s, $\chi^2$ has risen by $I s^2 = 1$. This is where the Δχ² = 1 rule comes from. More generally, the Cramér–Rao bound says no unbiased estimate of θ can have a smaller 1σ error than $1/\sqrt{I}$, so $1/\sqrt{I}$ is the best any fit can do, and with Gaussian noise and a locally linear model the fit reaches it.
+Compare this with a Gaussian of standard deviation $s$, $\exp\left(-\frac{\delta^2}{2 s^2}\right)$. The two match when $\frac{1}{s^2} = I$, that is when
 
-So $\sqrt{I} \delta\theta = \delta\theta / s$ is the change in θ measured in error bars, or equivalently $\sqrt{\Delta\chi^2}$, the number of σ that separate the two models. Around 1 or more, the data can tell them apart; well below 1, they can't.
+$$s = \frac{1}{\sqrt{I}}.$$
 
-*(c) "In quadrature" means the channels add like the sides of a right-angled triangle.* Write each channel's shift in its own noise units, $z_i = \Delta m_i/\sigma_i$. Then
+So the likelihood for θ is a Gaussian of width $1/\sqrt{I}$ about the best fit: the 1σ error is $1/\sqrt{I}$. At δ = s, the χ² has risen by $I s^2 = 1$, which is where the Δχ² = 1 rule for 1σ comes from.
 
-$$\sqrt{\Delta\chi^2} = \sqrt{\sum_i z_i^2},$$
-
-the length of the vector $(z_1, z_2, \dots)$. It's the total separation over all channels, not the shift in any one of them. For example, if 1024 channels each move by 0.1σ, no single channel shows the change, but $\sqrt{1024 \times 0.1^2} = 3.2$, so the band as a whole separates the two models at 3.2σ.
+It follows that $\sqrt{I} \delta\theta = \delta\theta / s$ is a change in θ measured in error bars, the same number as $\sqrt{\Delta\chi^2}$ in Step 4. Around 1 or more, the data can tell θ and θ + δθ apart; well below 1, they can't.
 
 Turn that around and $\sqrt{I(\theta)}$ counts how many distinguishable models there are per unit θ near θ. A prior ∝ $\sqrt{I}$ therefore gives every distinguishable model the same prior weight. It doesn't spend prior mass on values the data can't separate, and it doesn't starve values the data resolve finely.
 
@@ -138,7 +150,11 @@ This is exact when $\sigma_Q = \sigma_U$ in each channel. The phase factor has m
 
 $$\boxed{\pi(\sigma_\phi \mid N) \propto \Big[\sum_i w_i \lambda_i^4 \left(\frac{dg_N}{dx}\right)^2_{x = \sigma_\phi\lambda_i^2}\Big]^{1/2}, \qquad 0 \le \sigma_\phi \le \sigma_\text{max}}$$
 
-The prior depends only on the channels $\lambda_i^2$, the shape of the weights $w_i$ (not their scale), N and σ_max. The derivative of the response is
+The prior depends only on the channels $\lambda_i^2$, the shape of the weights $w_i$ (not their scale), N and σ_max.
+
+**By default the weights are uniform**, $w_i = 1$ for every channel. The default `JEFFREYS_CHANNELS` is the shared grid file, which stores uniform weights, so the noise doesn't enter the prior at all and the question of σ_Q against σ_U doesn't arise. The noise weights $w_i = 2/(\sigma_Q^2 + \sigma_U^2)$ are only used with `JEFFREYS_CHANNELS = 'observation'` (and in simulations, which switch to it). See §5 for the trade-off.
+
+The derivative of the response is
 
 $$\frac{dg_N}{dx} = -4\int_0^\infty t f_N(t) \sin(2tx) dt,$$
 
