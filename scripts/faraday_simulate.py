@@ -40,19 +40,23 @@ from faraday_utils import (ThinComponent, ThickComponent, ThinPowerLawComponent,
 from faraday_model import FitSetup, FaradayFitter, load_results, update_model_from_params
 from faraday_plot import (plot_data_diagnostic, plot_fit_results, plot_corner,
                          plot_convergence, plot_fdf_diagnostic, plot_sigma_phi_prior,
+                         plot_thick_component_band_response,
                          setup_publication_quality, add_ticks_all_sides)
 from faraday_processing import process_posterior_modes, ProcessingConfig
 from source_config import (BASE_DIR, SOURCE_DIR, MEERKAT_BANDS, MEERKAT_N_CHAN, LAMBDA_SQ_SETUP,
+                           # Simulation settings
+                           USE_DATA_CHANNELS, SIM_BANDS, SIM_N_CHAN, NAME_BY_BAND,
+                           SNR, SNR_MODE, SPECTRAL_INDEX, NU_REF_GHZ, OSCILLATION, ONLY_I,
                            # RM synthesis / CLEAN (as in faraday_synthesis.py)
                            RMSYNTH_WEIGHTING, RMSYNTH_PHI_MAX, RMSYNTH_I_POLY_ORDER,
                            RMSYNTH_SUPER_RESOLUTION, RMCLEAN_CUTOFF, RMCLEAN_WINDOW_CUTOFF,
-                           # Priors and fit options (as in faraday_obs_fit.py)
+                           # Priors and fit options (as in faraday_fit.py)
                            P0_PRIOR, PSI_0_PRIOR, PEAKED_ANGLE_K, PEAKED_ANGLE_DEG,
                            PHI_MIN, PHI_MAX, SIGMA_PHI_PRIOR, N_PRIOR, BETA_PRIOR,
                            MIXED_ST_CONSTRAINED_PHI_RM, TIE_RM, SKIP_IF_EXISTS,
                            USE_RMCLEAN_PHI_RANGE, REQUIRE_RMCLEAN,
                            RMCLEAN_THRESHOLD_FRAC, RMCLEAN_PHI_PADDING,
-                           # Nested sampling (as in faraday_obs_fit.py)
+                           # Nested sampling (as in faraday_fit.py)
                            SAMPLER, N_CORES, MASTER_SEED, NLIVE_FACTOR, SAMPLER_BOUND,
                            WALKS_BASE, WALKS_PER_PARAM, SLICE_FACTOR, DLOGZ, NLIVE_INIT_DIV,
                            NLIVE_BATCH_DIV, N_EFFECTIVE, MAX_ITER, MAX_CALL)
@@ -72,7 +76,7 @@ from source_config import (BASE_DIR, SOURCE_DIR, MEERKAT_BANDS, MEERKAT_N_CHAN, 
 # The total Stokes I is then the sum of the regions plus a remainder
 #   I(ν) = I_ref [ Σ_k f_k (ν/ν_ref)^alpha_k + (1 - Σ_k f_k) (ν/ν_ref)^SPECTRAL_INDEX ]
 # (the remainder is unpolarized emission plus any components without their own
-# spectral_index; SPECTRAL_INDEX is set in run_test_scenario). If Σ f_k = 1 the
+# spectral_index; SPECTRAL_INDEX is set in source_config.py). If Σ f_k = 1 the
 # remainder vanishes and SPECTRAL_INDEX has no effect.
 # The polarized flux of component k scales with its own region:
 #   P_k(ν) = p_k(λ²) · I_ref · (ν/ν_ref)^alpha_k
@@ -114,32 +118,26 @@ QUICK_MODE = False
 # Uncomment for reproducible results
 # np.random.seed(42)
 
-# Reference frequency (GHz) for the Stokes I power laws and per-component p0
-NU_REF_GHZ = 1.3
 
-# FREQUENCY CHANNELS, the first of these that applies:
-#   USE_DATA_CHANNELS  every channel in your QU text files (files/<SOURCE_DIR>/QU_text/*.txt, all epochs)
-#   SIM_BANDS          MeerKAT bands for this simulation, e.g. ['L', 'S4']
-#   MEERKAT_BANDS      the default bands in source_config.py (MEERKAT_N_CHAN channels per band)
-#   FREQ_RANGE / N_CHANNELS in run_test_scenario (SECTION 2)
-USE_DATA_CHANNELS = False   # True: simulate on your data's channels (if QU text files exist)
-SIM_BANDS = None            # None: use the default MEERKAT_BANDS in source_config.py; or e.g. ['L', 'S4']
+# =============================================================================
+# CHANNELS AND PATHS
+# =============================================================================
+# Channels, SNR and the Stokes I spectrum are set in source_config.py (Simulation)
+if USE_DATA_CHANNELS and SIM_N_CHAN:
+    sys.exit("source_config.py: SIM_N_CHAN can't be used with USE_DATA_CHANNELS (your data's channels are used as they are)")
+if SNR_MODE not in ('band', 'channel'):
+    sys.exit(f"source_config.py: SNR_MODE must be 'band' or 'channel', not {SNR_MODE!r}")
 QU_TEXT_DIR = BASE_DIR / 'files' / SOURCE_DIR / 'QU_text'
-
 QU_FILES = sorted(QU_TEXT_DIR.glob('*.txt')) if USE_DATA_CHANNELS else []
-BANDS = [] if QU_FILES else (SIM_BANDS or MEERKAT_BANDS or [])   # MeerKAT bands simulated, if any
+BANDS = [] if QU_FILES else (SIM_BANDS or MEERKAT_BANDS or ['L'])   # MeerKAT bands simulated, if any
+N_CHAN = SIM_N_CHAN or MEERKAT_N_CHAN                                # channels per band
 
-
-# =============================================================================
-# PATHS
-# =============================================================================
 # Outputs go to simulated/, or when MeerKAT bands are simulated and NAME_BY_BAND to a subdirectory per
-# band combination, e.g. simulated/L_S0/ (each keeps its own saved fits, so combinations don't mix)
-NAME_BY_BAND = True
-
+# band combination, e.g. simulated/L_S0/ (each keeps its own saved fits, so combinations don't mix),
+# with the channel count if SIM_N_CHAN changes it, e.g. simulated/L_256ch/
 output_dir = BASE_DIR / "simulated"
 if NAME_BY_BAND and BANDS:
-    output_dir = output_dir / '_'.join(BANDS)
+    output_dir = output_dir / ('_'.join(BANDS) + (f'_{N_CHAN}ch' if N_CHAN != MEERKAT_N_CHAN else ''))
 output_dir.mkdir(parents=True, exist_ok=True)
 print(f"Output directory: {output_dir.absolute()}")
 
@@ -530,13 +528,13 @@ def match_components(fit_component_info, true_component_info, param_summary):
 # HELPER FUNCTION: FREQUENCY CHANNELS
 # =============================================================================
 
-def get_channel_freqs_ghz(freq_ghz_range, n_channels):
+def get_channel_freqs_ghz():
     """
     Sorted channel frequencies (GHz) to simulate, and whether they are your data's channels.
 
     Every channel in the QU text files (all epochs combined, duplicates removed) if
-    USE_DATA_CHANNELS and any exist; else the MeerKAT BANDS (SIM_BANDS, or MEERKAT_BANDS
-    from source_config.py); otherwise n_channels evenly spaced over freq_ghz_range.
+    USE_DATA_CHANNELS and any exist; else the MeerKAT BANDS (SIM_BANDS, MEERKAT_BANDS or L-band),
+    N_CHAN channels each.
     """
     if QU_FILES:
         freq_hz = np.unique(np.concatenate([np.loadtxt(f, usecols=0, ndmin=1) for f in QU_FILES]))
@@ -546,15 +544,14 @@ def get_channel_freqs_ghz(freq_ghz_range, n_channels):
     if USE_DATA_CHANNELS:
         print(f"No QU text files in {QU_TEXT_DIR}; using the MeerKAT bands instead")
 
-    if BANDS:
-        print(f"Channels from MeerKAT bands {'+'.join(BANDS)}, {MEERKAT_N_CHAN} per band")
-        missing = set(BANDS) - set(LAMBDA_SQ_SETUP.split('+'))
-        if missing:   # the sigma_phi limit and thick-component grid may not cover these bands
-            print(f"WARNING: λ² properties were set up for {LAMBDA_SQ_SETUP}, not {'+'.join(sorted(missing))}; "
-                  f"run tools/setup_lambda_sq_properties.py")
-        return meerkat_channels_ghz(BANDS, MEERKAT_N_CHAN), False
-
-    return np.linspace(freq_ghz_range[0], freq_ghz_range[1], n_channels), False
+    if not (SIM_BANDS or MEERKAT_BANDS):
+        print("WARNING: no SIM_BANDS or MEERKAT_BANDS in source_config.py; using MeerKAT L-band")
+    print(f"Channels from MeerKAT bands {'+'.join(BANDS)}, {N_CHAN} per band")
+    missing = set(BANDS) - set(LAMBDA_SQ_SETUP.split('+'))
+    if missing:   # the sigma_phi limit and thick-component grid may not cover these bands
+        print(f"WARNING: λ² properties were set up for {LAMBDA_SQ_SETUP}, not {'+'.join(sorted(missing))}; "
+              f"run tools/setup_lambda_sq_properties.py")
+    return meerkat_channels_ghz(BANDS, N_CHAN), False
 
 
 # =============================================================================
@@ -562,7 +559,7 @@ def get_channel_freqs_ghz(freq_ghz_range, n_channels):
 # =============================================================================
 
 def generate_synthetic_data(model, output_file, freq_ghz,
-                           spectral_index=-0.35, I_ref=1.0, snr=25,
+                           spectral_index=-0.35, I_ref=1.0, snr=25, snr_mode='band',
                            oscillation=False, only_I=True,
                            stokes_i=None):
     """
@@ -575,7 +572,8 @@ def generate_synthetic_data(model, output_file, freq_ghz,
         spectral_index: Spectral index alpha (I ∝ ν^alpha); with stokes_i,
             only that of the remainder emission (stokes_i['background_index'])
         I_ref: Total intensity at NU_REF_GHZ
-        snr: Signal-to-noise ratio for noise calculation
+        snr: Polarised S/N that sets the noise sigma (same in I, Q, U and every channel)
+        snr_mode: 'band': snr = sqrt(Σ|P_i|²) / sigma over all channels; 'channel': snr = max|P_i| / sigma
         oscillation: If True, add sinusoidal oscillation (3 periods over λ band)
         only_I: If True, fractional pol constant; if False, absolute pol constant
         stokes_i: Optional per-component Stokes I spectra from
@@ -585,7 +583,7 @@ def generate_synthetic_data(model, output_file, freq_ghz,
     """
     # Wavelengths of the channels
     freq_ghz = np.asarray(freq_ghz, dtype=float)
-    lambda_m = 0.2998 / freq_ghz  # Wavelength in m
+    lambda_m = C_LIGHT / (freq_ghz * 1e9)  # Wavelength in m
     lambda_sq = lambda_m**2  # Wavelength squared in m^2
     freq_hz = freq_ghz * 1e9  # Frequency in Hz
 
@@ -619,9 +617,12 @@ def generate_synthetic_data(model, output_file, freq_ghz,
             I = I * osc_factor
             # Q_abs, U_abs unchanged
 
-    # Add noise based on SNR (defined relative to peak absolute polarization)
-    p_peak = np.max(np.sqrt(Q_abs**2 + U_abs**2))
-    noise_level = p_peak / snr
+    # Noise sigma from the S/N of the whole band ('band') or of the brightest channel ('channel')
+    p_abs = np.sqrt(Q_abs**2 + U_abs**2)
+    p_band = np.sqrt(np.sum(p_abs**2))
+    noise_level = (p_band if snr_mode == 'band' else p_abs.max()) / snr
+    print(f"Noise sigma = {noise_level:.3g} mJy: band S/N {p_band / noise_level:.1f}, "
+          f"brightest channel S/N {p_abs.max() / noise_level:.2f}")
 
     Q_noise = np.random.normal(0, noise_level, size=len(lambda_sq))
     U_noise = np.random.normal(0, noise_level, size=len(lambda_sq))
@@ -1673,15 +1674,7 @@ def run_test_scenario():
 
     print("\n[2] Generating SYNTHETIC DATA and saving to file...")
 
-    # Data generation parameters
-    FREQ_RANGE = (0.9, 1.65)      # Frequency range in GHz (only if no QU text files / USE_DATA_CHANNELS = False)
-    N_CHANNELS = 250               # Number of frequency channels (as above)
-    SPECTRAL_INDEX = -0.6         # Spectral index (I ∝ ν^α) of the remainder emission
-                                  # (= total I if no component sets 'spectral_index')
-    SNR = 15.0                      # Signal-to-noise ratio
-    OSCILLATION = False           # Add sinusoidal oscillation (3 periods over λ²)
-    ONLY_I = False                 # True: frac pol constant, False: abs pol constant
-
+    # Channels, SNR and the Stokes I spectrum: Simulation in source_config.py
     data_file = output_dir / "synthetic_data.txt"
 
     # Per-component Stokes I spectra ('spectral_index' + 'I_frac' in the component dicts)
@@ -1701,7 +1694,7 @@ def run_test_scenario():
             print(f"  {info['label']}: α = {alpha_k:+.3f}, I_frac = {f_k:.3f}  "
                   f"(β_eq = {alpha_k - alpha_I_ref:+.3f})")
 
-    freq_ghz, channels_from_data = get_channel_freqs_ghz(FREQ_RANGE, N_CHANNELS)
+    freq_ghz, channels_from_data = get_channel_freqs_ghz()
 
     # Saved fit for this fit model (MODEL_TO_FIT, or the truth's components), named
     # by component type, e.g. test_results_SST.pkl
@@ -1723,16 +1716,17 @@ def run_test_scenario():
             freq_ghz=freq_ghz,
             spectral_index=SPECTRAL_INDEX,
             snr=SNR,
+            snr_mode=SNR_MODE,
             oscillation=OSCILLATION,
             only_I=ONLY_I,
             stokes_i=stokes_i
         )
-        print(f"Generated {freq_ghz.size} channels from {freq_ghz.min():.3f}-{freq_ghz.max():.3f} GHz, SNR={SNR}")
+        print(f"Generated {freq_ghz.size} channels from {freq_ghz.min():.3f}-{freq_ghz.max():.3f} GHz, SNR={SNR} ({SNR_MODE})")
 
     # Load data with total intensity fit
     print("\n[2B] Loading data and fitting TOTAL INTENSITY...")
     central_freq_ghz = (freq_ghz.min() + freq_ghz.max()) / 2
-    lambda_sq_ref = (0.2998 / central_freq_ghz) ** 2
+    lambda_sq_ref = (C_LIGHT / (central_freq_ghz * 1e9)) ** 2   # the simulated band's centre
     data, I_fitter = DataLoader.load_physical_with_fit(
         str(data_file),
         I_model='power-law',
@@ -1808,15 +1802,11 @@ def run_test_scenario():
     # =========================================================================
     # SECTION 4: PRIOR SPECIFICATION
     # =========================================================================
-    # Define priors for each component
-    # Choose between Cartesian (a, b) or polar_conversion (p0, psi_0) styles
+    # Priors for each component, all from source_config.py, as in faraday_fit.py
 
     print("\n[4] Specifying PRIORS...")
 
-    # --- PRIOR STYLE OPTIONS ---
-    USE_POLAR_CONVERSION = True   # True: use (p0, psi_0), False: use (a, b)
-
-    # --- FARADAY-DEPTH PRIOR RANGE (source_config.py, as in faraday_obs_fit.py) ---
+    # --- FARADAY-DEPTH PRIOR RANGE (source_config.py, as in faraday_fit.py) ---
     # From the RM-CLEAN components of the simulated data if USE_RMCLEAN_PHI_RANGE,
     # otherwise PHI_MIN / PHI_MAX
     phi_min, phi_max = PHI_MIN, PHI_MAX
@@ -1845,61 +1835,19 @@ def run_test_scenario():
 
     # --- DEFINE BASE PRIORS (shared across components of same type) ---
 
-    # Base prior for ALL Thin components
-    if USE_POLAR_CONVERSION:
-        BASE_THIN_PRIOR = {
-            'type': 'ThinComponent',
-            'phi_rm': ('uniform', phi_min, phi_max),
-            'polar_conversion': POLAR_PRIOR
-        }
-    else:
-        BASE_THIN_PRIOR = {
-            'type': 'ThinComponent',
-            'phi_rm': ('uniform', phi_min, phi_max),
-            'a': ('uniform', -0.1, 0.1),
-            'b': ('uniform', -0.1, 0.1)
-        }
-
-    # Base prior for ALL Thick components. The Jeffreys grid file (JEFFREYS_CHANNELS) is your data's
-    # channels, so with MeerKAT bands or FREQ_RANGE the prior uses the simulated channels instead
+    # The Jeffreys grid file (JEFFREYS_CHANNELS) is your data's channels, so with MeerKAT bands
+    # the sigma_phi prior uses the simulated channels instead
     sigma_phi_prior = SIGMA_PHI_PRIOR
     if SIGMA_PHI_PRIOR[0] == 'jeffreys' and not channels_from_data:
         sigma_phi_prior = (*SIGMA_PHI_PRIOR[:2], 'observation')
 
-    if USE_POLAR_CONVERSION:
-        BASE_THICK_PRIOR = {
-            'type': 'ThickComponent',
-            'polar_conversion': POLAR_PRIOR,
-            'sigma_phi': sigma_phi_prior,
-            'phi_peak': ('uniform', phi_min, phi_max),
-            'N': N_PRIOR,
-        }
-    else:
-        BASE_THICK_PRIOR = {
-            'type': 'ThickComponent',
-            'a': ('uniform', -0.1, 0.1),
-            'b': ('uniform', -0.1, 0.1),
-            'sigma_phi': sigma_phi_prior,
-            'phi_peak': ('uniform', phi_min, phi_max),
-            'N': N_PRIOR,
-        }
-
-    # Base prior for ALL Thin Power-Law components
-    if USE_POLAR_CONVERSION:
-        BASE_PL_PRIOR = {
-            'type': 'ThinPowerLawComponent',
-            'phi_rm': ('uniform', phi_min, phi_max),
-            'polar_conversion': POLAR_PRIOR,
-            'beta': BETA_PRIOR,
-        }
-    else:
-        BASE_PL_PRIOR = {
-            'type': 'ThinPowerLawComponent',
-            'phi_rm': ('uniform', phi_min, phi_max),
-            'a': ('uniform', -0.1, 0.1),
-            'b': ('uniform', -0.1, 0.1),
-            'beta': BETA_PRIOR,
-        }
+    # Base prior for every component of each type
+    BASE_THIN_PRIOR = {'type': 'ThinComponent', 'phi_rm': ('uniform', phi_min, phi_max),
+                       'polar_conversion': POLAR_PRIOR}
+    BASE_THICK_PRIOR = {'type': 'ThickComponent', 'polar_conversion': POLAR_PRIOR, 'sigma_phi': sigma_phi_prior,
+                        'phi_peak': ('uniform', phi_min, phi_max), 'N': N_PRIOR}
+    BASE_PL_PRIOR = {'type': 'ThinPowerLawComponent', 'phi_rm': ('uniform', phi_min, phi_max),
+                     'polar_conversion': POLAR_PRIOR, 'beta': BETA_PRIOR}
 
     # --- APPLY PRIORS TO EACH COMPONENT ---
 
@@ -1938,7 +1886,6 @@ def run_test_scenario():
     # }
 
     print(f"Priors specified for {len([k for k in priors.keys() if k != 'systematic_noise'])} components")
-    print(f"Using {'polar conversion (p0, ψ₀)' if USE_POLAR_CONVERSION else 'Cartesian (a, b)'} priors")
 
     # =========================================================================
     # SECTION 5: FITTING CONFIGURATION
@@ -1946,31 +1893,14 @@ def run_test_scenario():
 
     print("\n[5] Configuring BAYESIAN FIT...")
 
-    # --- FIT SETTINGS ---
-    # (sampler, cores, live points and stopping criteria: Nested sampling in source_config.py)
-    ENFORCE_ORDERING = True       # Enforce RM ordering between components
-    P0_PHYSICAL_MAX = 0.7         # Maximum allowed polarization fraction
-    FIX_RM = TIE_RM               # share one phi_rm between S/P components (source_config.py)
-
-    setup = FitSetup(
-        model=fit_model,
-        priors=priors,
-        data=data,
-        enforce_ordering=ENFORCE_ORDERING,
-        p0_physical_max=P0_PHYSICAL_MAX,
-        tie_phi_rm=FIX_RM,  # Tie RM across components (if True, use 'tied_phi_rm' prior)
-        lambda_sq_ref=lambda_sq_ref
-    )
+    # As in faraday_fit.py: RM ordering on, TIE_RM from source_config.py (sampler settings there too)
+    setup = FitSetup(fit_model, priors, data, enforce_ordering=True, tie_phi_rm=TIE_RM, lambda_sq_ref=lambda_sq_ref)
     plot_sigma_phi_prior(setup, filename="test_sigma_phi_prior.png", output_dir=output_dir)
-
-    print(f"\nFit configuration:")
-    print(f"  Parameters: {setup.ndim}")
-    print(f"  Ordering: {'Enabled' if ENFORCE_ORDERING else 'Disabled'}")
-    print(f"  p0_max: {P0_PHYSICAL_MAX}")
+    print(f"\nFit parameters: {setup.ndim}")
 
     print("\n[6] Running NESTED SAMPLING...")
 
-    # Sampler settings scaled with the number of free parameters, as in faraday_obs_fit.py
+    # Sampler settings scaled with the number of free parameters, as in faraday_fit.py
     n_params = setup.ndim
     nlive = NLIVE_FACTOR * n_params
     slices = 3 + int(SLICE_FACTOR * n_params)
@@ -2097,7 +2027,7 @@ def run_test_scenario():
             truths_derived = []
 
             # Get the shared phi_rm value if RM is fixed (from the first matched component)
-            if FIX_RM and 0 in matches:
+            if TIE_RM and 0 in matches:
                 shared_phi_rm = true_component_info[matches[0][1]]['params']['phi_rm']
             else:
                 shared_phi_rm = None
@@ -2118,16 +2048,16 @@ def run_test_scenario():
                     if comp_type == 'ThinComponent':
                         truths_cartesian.extend([params['a'], params['b']])
                         truths_derived.extend([params['p0'], np.degrees(params['psi_0'])])
-                        # Only first component adds phi_rm if FIX_RM
-                        if not FIX_RM or fit_idx == 0:
+                        # Only first component adds phi_rm if TIE_RM
+                        if not TIE_RM or fit_idx == 0:
                             truths_cartesian.append(params['phi_rm'])
                             truths_derived.append(params['phi_rm'])
 
                     elif comp_type == 'ThinPowerLawComponent':
                         truths_cartesian.extend([params['a'], params['b']])
                         truths_derived.extend([params['p0'], np.degrees(params['psi_0'])])
-                        # Only first component adds phi_rm if FIX_RM
-                        if not FIX_RM or fit_idx == 0:
+                        # Only first component adds phi_rm if TIE_RM
+                        if not TIE_RM or fit_idx == 0:
                             truths_cartesian.append(params['phi_rm'])
                             truths_derived.append(params['phi_rm'])
                         # Always add beta
@@ -2144,13 +2074,13 @@ def run_test_scenario():
                     if comp_type == 'ThinComponent':
                         truths_cartesian.extend([None, None])
                         truths_derived.extend([None, None])
-                        if not FIX_RM or fit_idx == 0:
+                        if not TIE_RM or fit_idx == 0:
                             truths_cartesian.append(None)
                             truths_derived.append(None)
                     elif comp_type == 'ThinPowerLawComponent':
                         truths_cartesian.extend([None, None])
                         truths_derived.extend([None, None])
-                        if not FIX_RM or fit_idx == 0:
+                        if not TIE_RM or fit_idx == 0:
                             truths_cartesian.append(None)
                             truths_derived.append(None)
                         truths_cartesian.append(None)  # beta
@@ -2237,6 +2167,9 @@ def run_test_scenario():
                 output_dir=output_dir,
                 plot_posterior_samples=True
             )
+
+        # --- Thick components' |P(λ²)| across the band (skipped without T components) ---
+        plot_thick_component_band_response(results, filename="test_thick_band.png", output_dir=output_dir)
 
         # --- Presentation summary (landscape 4-panel) ---
         plot_presentation_summary(

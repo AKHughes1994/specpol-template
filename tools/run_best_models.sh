@@ -22,6 +22,6 @@ for DATA in ../files/"$SOURCE_DIR"/QU_text/*.txt; do
     STEM=$(basename "$DATA" .txt)
     for MODEL in ${BEST_MODELS[$STEM]:-$DEFAULT_MODELS}; do
         echo "Running model $MODEL for $STEM..."
-        python3 ../scripts/faraday_obs_fit.py "$MODEL" "$DATA"
+        python3 ../scripts/faraday_fit.py "$MODEL" "$DATA"
     done
 done

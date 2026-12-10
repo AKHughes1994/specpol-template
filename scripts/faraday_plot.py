@@ -1194,7 +1194,7 @@ def plot_corner(samples, param_names, param_summary, weights, setup: FitSetup,
     """
     Corner plot of the posterior (free parameters only), with LaTeX labels.
 
-    Plots whichever samples are given, e.g. as in faraday_obs_fit.py:
+    Plots whichever samples are given, e.g. as in faraday_fit.py:
 
     1. The sampled (reference-frame) parameters:
            plot_corner(samples=results.samples,

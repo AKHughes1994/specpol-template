@@ -88,11 +88,11 @@ def phi_range_from_rmclean(data_file_arg, threshold_frac, padding, fallback_phi_
 # =============================================================================
 # CONFIGURATION
 # =============================================================================
-# Command line: python3 faraday_obs_fit.py MODEL_TYPE DATA_FILE
+# Command line: python3 faraday_fit.py MODEL_TYPE DATA_FILE
 # MODEL_TYPE examples: 'S', 'SS', 'ST', 'PP', 'SPT', 'SSTT', etc.
 # DATA_FILE e.g. files/<SOURCE_DIR>/QU_text/<SOURCE_NAME>_QU_<YYYYMMDD>.txt
 if len(sys.argv) < 3:
-    sys.exit("Usage: python3 faraday_obs_fit.py MODEL_TYPE DATA_FILE")
+    sys.exit("Usage: python3 faraday_fit.py MODEL_TYPE DATA_FILE")
 MODEL_TYPE = sys.argv[1].upper()
 DATA_FILE_ARG = sys.argv[2]
 

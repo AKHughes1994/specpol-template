@@ -3,7 +3,7 @@
 setup_lambda_sq_properties.py
 
 Sets up everything that depends on the λ² coverage, from one set of channels:
-    1. Channels: your QU text files (flagged as faraday_obs_fit.py flags them) plus the default
+    1. Channels: your QU text files (flagged as faraday_fit.py flags them) plus the default
        MEERKAT_BANDS in source_config.py; MeerKAT L-band, with a warning, if there are neither.
     2. λ² properties of each channel source and of all combined: frequency and λ² range, RMTF FWHM
        2√3/Δλ², largest scale π/λ²_min, largest |φ| √3/δλ² (Brentjens & de Bruyn 2005), and W_max

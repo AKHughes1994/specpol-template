@@ -23,7 +23,7 @@ data, I_fitter = DataLoader.load_physical_with_fit(
 
 `data` is a `PolarizationData` object containing fractional `Q`, `U` and their propagated errors. `I_fitter` holds the Stokes I fit parameters.
 
-If you want to pass a channel flagging configuration, `load_flagging_config(data_file, FLAGGING_CONFIG_FILE)` in `faraday_data.py` builds the `FlaggingConfig` for one epoch from `flagging_config.toml` (defaults plus per-epoch overrides). `faraday_obs_fit.py`, `faraday_synthesis.py` and `setup_lambda_sq_properties.py` all use it, so they flag the same channels; you normally do not need to configure it by hand.
+If you want to pass a channel flagging configuration, `load_flagging_config(data_file, FLAGGING_CONFIG_FILE)` in `faraday_data.py` builds the `FlaggingConfig` for one epoch from `flagging_config.toml` (defaults plus per-epoch overrides). `faraday_fit.py`, `faraday_synthesis.py` and `setup_lambda_sq_properties.py` all use it, so they flag the same channels; you normally do not need to configure it by hand.
 
 ---
 
@@ -105,9 +105,9 @@ Rather than placing priors directly on the Cartesian amplitudes `(a, b)`, it is 
 | `'uniform'` | Flat over `[-π/2, π/2]`. Use for sources where you have no prior knowledge of the EVPA. |
 | `'peaked'` | Weakly informative prior that peaks at `peaked_angle_deg` (default 0°) and its orthogonal direction (90° away), with concentration `peaked_k` (default 1.0). Recommended for sources where the intrinsic EVPA is unlikely to be wildly large; reduces the sampler's tendency to explore unphysical EVPA solutions. |
 
-### 3.3 Recommended priors (the faraday_obs_fit.py defaults)
+### 3.3 Recommended priors (the faraday_fit.py defaults)
 
-`faraday_obs_fit.py` and `faraday_example_simulate.py` build these from the Priors section of `source_config.py` (`P0_PRIOR`, `PSI_0_PRIOR`, `PEAKED_ANGLE_K`, `PEAKED_ANGLE_DEG`, `SIGMA_PHI_PRIOR`, `N_PRIOR`, `BETA_PRIOR`); the values below reflect the priors used to produce the published results. The `phi_rm` / `phi_peak` range `[phi_min, phi_max]` is derived automatically from the RMclean output for each epoch (default fallback `±160 rad/m²`).
+`faraday_fit.py` and `faraday_simulate.py` build these from the Priors section of `source_config.py` (`P0_PRIOR`, `PSI_0_PRIOR`, `PEAKED_ANGLE_K`, `PEAKED_ANGLE_DEG`, `SIGMA_PHI_PRIOR`, `N_PRIOR`, `BETA_PRIOR`); the values below reflect the priors used to produce the published results. The `phi_rm` / `phi_peak` range `[phi_min, phi_max]` is derived automatically from the RMclean output for each epoch (default fallback `±160 rad/m²`).
 
 ```python
 import numpy as np
@@ -188,7 +188,7 @@ priors = {'tied_phi_rm': ('uniform', phi_min, phi_max)}
 # ... then add each component prior WITHOUT a 'phi_rm' key
 ```
 
-and pass `tie_phi_rm=True` to `FitSetup` (see below). `faraday_obs_fit.py` auto-enables this for any model consisting entirely of `P` components.
+and pass `tie_phi_rm=True` to `FitSetup` (see below). `faraday_fit.py` auto-enables this for any model consisting entirely of `P` components.
 
 ### 3.6 Assembling the prior dict
 
@@ -260,9 +260,9 @@ fitter = FaradayFitter(setup, sampler='static', dynesty_kwargs=dynesty_kwargs)
 results = fitter.fit()
 ```
 
-### 5.3 Dynamic sampler (the faraday_obs_fit.py default)
+### 5.3 Dynamic sampler (the faraday_fit.py default)
 
-The dynamic sampler adaptively allocates live points to maximise posterior accuracy. It is slower per iteration but more efficient for complex posteriors. This is what `faraday_obs_fit.py` uses:
+The dynamic sampler adaptively allocates live points to maximise posterior accuracy. It is slower per iteration but more efficient for complex posteriors. This is what `faraday_fit.py` uses:
 
 ```python
 dynesty_kwargs = {
@@ -272,7 +272,7 @@ dynesty_kwargs = {
         'walks':  150,
     },
     'run': {
-        'dlogz_init':   0.01,
+        'dlogz_init':   0.1,
         'nlive_init':   450,      # = N_LIVE / 2
         'nlive_batch':  150,      # = N_LIVE / 6
         'n_effective':  10_000,
@@ -410,7 +410,7 @@ For running every model type across every epoch (for full model comparison), see
 
 The pipeline includes a self-contained simulation script that generates a synthetic polarised dataset from a user-defined model, fits it, and produces the full suite of diagnostic plots. This is useful for validating the fitting machinery, testing prior sensitivity, and producing demonstration figures.
 
-The script is `scripts/faraday_example_simulate.py`. All configuration lives at the top of the file — you do not need to touch anything below the configuration block to run a simulation.
+The script is `scripts/faraday_simulate.py`. The true model and the model to fit are set at the top of the script; the channels and synthetic-data settings are in the Simulation section of `source_config.py`, and everything about the fit (priors, sampler, `TIE_RM`) comes from the same settings `faraday_fit.py` uses.
 
 ### 7.1 Defining the true model
 
@@ -446,23 +446,23 @@ Setting `MODEL_TO_FIT` to something other than `None` lets you test whether the 
 QUICK_MODE = False   # True = skip corner/convergence/FDF plots (faster for quick checks)
 ```
 
-The simulated channels are the first of these that applies:
+In `source_config.py` (Simulation), the simulated channels are the first of these that applies:
 
 ```python
-USE_DATA_CHANNELS = False   # True: every channel in your QU text files (all epochs combined)
-SIM_BANDS = None            # MeerKAT bands for this simulation, e.g. ['L', 'S4']
-                            # None: the default MEERKAT_BANDS in source_config.py (['L'])
+USE_DATA_CHANNELS = False   # True: every channel in files/<SOURCE_DIR>/QU_text/*.txt (all epochs)
+SIM_BANDS         = None    # MeerKAT bands to simulate, e.g. ['L', 'S4']; None -> MEERKAT_BANDS
+SIM_N_CHAN        = None    # channels per band, e.g. 256 for quicker runs; None -> MEERKAT_N_CHAN
 ```
 
-and `FREQ_RANGE` / `N_CHANNELS` (inside `run_test_scenario()`, at the clearly marked `SECTION 2` block, with the other data generation parameters such as SNR and spectral index) if `MEERKAT_BANDS` is `None` too. Each band has `MEERKAT_N_CHAN` (1024) equal channels. Channels that fall inside a band earlier in the list are dropped, so overlapping bands (UHF/L, S0–S4) are counted once. If the bands aren't among those `setup_lambda_sq_properties.py` was run for (`LAMBDA_SQ_SETUP`), the simulation warns that the σ_φ limit and thick-component grid may not cover them. The noise per channel is the same everywhere (set by `SNR`), so combinations with more channels have more total S/N. Whenever the channels aren't your data's (MeerKAT bands or `FREQ_RANGE`), a `jeffreys` σ_φ prior is computed on the simulated channels rather than the `JEFFREYS_CHANNELS` grid file. Its `sigma_max` still comes from `SIGMA_PHI_PRIOR`, which `setup_lambda_sq_properties.py` sets for the default bands.
+and MeerKAT L-band, with a warning, if `MEERKAT_BANDS` is `None` too. Each band has `SIM_N_CHAN` or `MEERKAT_N_CHAN` (1024) equal channels; `SIM_N_CHAN` can't be combined with `USE_DATA_CHANNELS`, whose channels are used as they are. The same section sets the synthetic data: `SNR`, `SPECTRAL_INDEX`, `NU_REF_GHZ`, `OSCILLATION` and `ONLY_I`. Channels that fall inside a band earlier in the list are dropped, so overlapping bands (UHF/L, S0–S4) are counted once. If the bands aren't among those `setup_lambda_sq_properties.py` was run for (`LAMBDA_SQ_SETUP`), the simulation warns that the σ_φ limit and thick-component grid may not cover them. The noise σ is the same in I, Q, U and every channel. With `SNR_MODE = 'band'` (the default), `SNR` is the S/N of the whole band, √(Σ|Pᵢ|²)/σ, so every band combination has the same total significance and more channels means noisier channels; with `'channel'`, `SNR` is the brightest channel's |P|/σ, so combinations with more channels have more total S/N. Whenever the channels aren't your data's (MeerKAT bands), a `jeffreys` σ_φ prior is computed on the simulated channels rather than the `JEFFREYS_CHANNELS` grid file. Its `sigma_max` still comes from `SIGMA_PHI_PRIOR`, which `setup_lambda_sq_properties.py` sets for the default bands.
 
 ### 7.4 Running the script
 
 ```bash
-python3 scripts/faraday_example_simulate.py
+python3 scripts/faraday_simulate.py
 ```
 
-All outputs (synthetic data file, fit results, plots) are written to `simulated/`. When MeerKAT bands are simulated and `NAME_BY_BAND = True` (the default), each band combination gets its own subdirectory, e.g. `simulated/L_S0/`, with its own saved fits.
+All outputs (synthetic data file, fit results, plots) are written to `simulated/`. When MeerKAT bands are simulated and `NAME_BY_BAND = True` (the default), each band combination gets its own subdirectory, e.g. `simulated/L_S0/`, with its own saved fits (`simulated/L_256ch/` when `SIM_N_CHAN` changes the channel count).
 
 ---
 

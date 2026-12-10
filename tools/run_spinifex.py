@@ -30,7 +30,7 @@ from source_config import BASE_DIR, OBSERVATORY, IONO_HALF_WINDOW_MIN
 # =============================================================================
 # Observatory location and HALF_WINDOW_MIN are set in source_config.py
 FILES_DIR   = BASE_DIR / 'files'
-OUTPUT_FILE = FILES_DIR / 'spinifex_iono' / 'spinifex_rm_all.txt'   # faraday_obs_fit.py reads every *.txt in spinifex_iono/
+OUTPUT_FILE = FILES_DIR / 'spinifex_iono' / 'spinifex_rm_all.txt'   # faraday_fit.py reads every *.txt in spinifex_iono/
 
 HALF_WINDOW_MIN = IONO_HALF_WINDOW_MIN   # RMs are evaluated from (epoch - this) to (epoch + this), minutes
 STEP_MIN        = 1    # spacing of the evaluation times, minutes

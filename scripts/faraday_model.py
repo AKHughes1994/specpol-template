@@ -2147,7 +2147,7 @@ class FaradayFitter:
         sampler: 'static' (NestedSampler) or 'dynamic' (DynamicNestedSampler)
         dynesty_kwargs: Required dict with 'sampler' (NestedSampler kwargs) and
             'run' (run_nested kwargs), e.g. {'sampler': {'nlive': 1000,
-            'slices': 5}, 'run': {'dlogz': 0.01, 'maxiter': 10000}}
+            'slices': 5}, 'run': {'dlogz': 0.1, 'maxiter': 10000}}
         use_pool: Run in parallel with multiprocessing
         n_cores: Number of cores; None -> all but 2
     """
@@ -2184,7 +2184,7 @@ class FaradayFitter:
                 "dynesty_kwargs is REQUIRED. Must specify explicit sampler and run parameters.\n"
                 "Example: dynesty_kwargs = {\n"
                 "    'sampler': {'nlive': 1000, 'bound': 'multi', 'sample': 'rslice'},\n"
-                "    'run': {'dlogz': 0.01, 'maxiter': None, 'maxcall': None}\n"
+                "    'run': {'dlogz': 0.1, 'maxiter': None, 'maxcall': None}\n"
                 "}"
             )
 
@@ -2193,7 +2193,7 @@ class FaradayFitter:
                 "dynesty_kwargs must contain BOTH 'sampler' AND 'run' keys.\n"
                 "Example: dynesty_kwargs = {\n"
                 "    'sampler': {'nlive': 1000, 'bound': 'multi', 'sample': 'rslice'},\n"
-                "    'run': {'dlogz': 0.01, 'maxiter': None, 'maxcall': None}\n"
+                "    'run': {'dlogz': 0.1, 'maxiter': None, 'maxcall': None}\n"
                 "}"
             )
 

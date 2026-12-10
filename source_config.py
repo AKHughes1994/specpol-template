@@ -35,10 +35,31 @@ LAMBDA_SQ_REF    = 0.05   # m²; ~band centre. psi_0 is sampled referenced to th
                           # None -> disable (power-law components fall back to lambda_sq_0 = 0.05 m²)
 
 # Default MeerKAT bands, any of UHF, L, S0-S4 (MEERKAT_BAND_GHZ in faraday_utils.py). Simulated by
-# faraday_example_simulate.py unless it sets SIM_BANDS or USE_DATA_CHANNELS, and added to your QU
+# faraday_simulate.py unless SIM_BANDS or USE_DATA_CHANNELS is set (below), and added to your QU
 # text channels by tools/setup_lambda_sq_properties.py. None -> no default bands
 MEERKAT_BANDS  = ['L']
 MEERKAT_N_CHAN = 1024   # equal channels per band
+
+
+# -----------------------------------------------------------------------------
+# Simulation (faraday_simulate.py; the true model and MODEL_TO_FIT stay in that file,
+# everything else about the fit comes from the fitting settings below)
+# -----------------------------------------------------------------------------
+# Channels: your data's if USE_DATA_CHANNELS, else SIM_BANDS, else MEERKAT_BANDS, else MeerKAT L-band
+USE_DATA_CHANNELS = False   # True: every channel in files/<SOURCE_DIR>/QU_text/*.txt (all epochs)
+SIM_BANDS         = None    # MeerKAT bands to simulate, e.g. ['L', 'S4']; None -> MEERKAT_BANDS
+SIM_N_CHAN        = None    # channels per band, e.g. 256 for quicker runs; None -> MEERKAT_N_CHAN
+                            # (not with USE_DATA_CHANNELS: your data's channels are used as they are)
+NAME_BY_BAND      = True    # outputs in simulated/<bands>/, e.g. simulated/L_S0/; False -> simulated/
+
+# Synthetic data
+SNR            = 50.0    # polarised S/N, as set by SNR_MODE; the noise sigma is the same in I, Q, U and every channel
+SNR_MODE       = 'band'  # 'band': over the whole band, sqrt(Σ|P_i|²) / sigma, so more channels -> noisier channels;
+                         # 'channel': the brightest channel's |P| / sigma, so more channels -> more total S/N
+SPECTRAL_INDEX = -0.6    # Stokes I index (I ∝ ν^α) of emission without its own 'spectral_index'
+NU_REF_GHZ     = 1.3     # reference frequency of the Stokes I power laws and each component's p0
+OSCILLATION    = False   # add a sinusoidal oscillation (3 periods over λ²)
+ONLY_I         = False   # True: fractional polarisation constant; False: polarised flux constant
 
 
 # -----------------------------------------------------------------------------
@@ -71,10 +92,10 @@ RMCLEAN_WINDOW_CUTOFF_OVERRIDES = {}
 
 
 # -----------------------------------------------------------------------------
-# Fitting (faraday_obs_fit.py)
+# Fitting (faraday_fit.py)
 # -----------------------------------------------------------------------------
 TIE_RM         = False   # share one phi_rm between all S/P components (switched on automatically for all-P models)
-SKIP_IF_EXISTS = False   # True: skip fitting and load the existing .pkl if there is one (faraday_example_simulate.py too)
+SKIP_IF_EXISTS = False   # True: skip fitting and load the existing .pkl if there is one (faraday_simulate.py too)
 
 # Faraday-depth prior range from the RM-CLEAN components (run faraday_synthesis.py first)
 USE_RMCLEAN_PHI_RANGE  = True   # derive phi_min/phi_max from the CLEAN components
@@ -84,7 +105,7 @@ RMCLEAN_PHI_PADDING    = 10.0   # rad/m² added to each side of the derived rang
 
 
 # -----------------------------------------------------------------------------
-# Nested sampling (faraday_obs_fit.py, dynesty)
+# Nested sampling (faraday_fit.py, dynesty)
 # -----------------------------------------------------------------------------
 SAMPLER     = 'dynamic'   # 'dynamic' (DynamicNestedSampler, rwalk) or 'static' (NestedSampler, rslice)
 N_CORES     = 15          # parallel processes; None -> all but 2 of the machine's cores
@@ -99,17 +120,17 @@ WALKS_PER_PARAM = 15
 SLICE_FACTOR    = 3.0       # 'static' (rslice): slices = 3 + SLICE_FACTOR * n
 
 # Stopping criteria
-DLOGZ           = 0.01     # stop when the remaining ln Z is below this ('dynamic': its initial run)
+DLOGZ           = 0.1      # stop when the remaining ln Z is below this ('dynamic': its initial run)
 NLIVE_INIT_DIV  = 2        # 'dynamic': initial run with nlive / NLIVE_INIT_DIV live points
 NLIVE_BATCH_DIV = 6        # 'dynamic': each added batch with nlive / NLIVE_BATCH_DIV live points
 N_EFFECTIVE     = 10_000   # 'dynamic': stop once the posterior has this many effective samples
 MAX_ITER        = None     # iteration cap; None -> no limit
 MAX_CALL        = None     # likelihood-call cap; None -> no limit
-# Faster, rougher 'dynamic' settings: DLOGZ = 0.1, NLIVE_INIT_DIV = 3
+# Slower, more precise ln Z: DLOGZ = 0.01; faster, rougher 'dynamic' settings: NLIVE_INIT_DIV = 3
 
 
 # -----------------------------------------------------------------------------
-# Priors (every prior used by faraday_obs_fit.py, faraday_example_simulate.py and the tools)
+# Priors (every prior used by faraday_fit.py, faraday_simulate.py and the tools)
 # -----------------------------------------------------------------------------
 # Scalar priors are spec tuples:
 #   ('uniform', min, max)                       ('log_uniform', min, max)

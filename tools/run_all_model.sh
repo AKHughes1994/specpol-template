@@ -20,7 +20,7 @@ declare -A EXTRA_MODELS=(
 for MODEL in $MODELS; do
     echo "Running model $MODEL..."
     for DATA in ../files/"$SOURCE_DIR"/QU_text/*.txt; do
-        python3 ../scripts/faraday_obs_fit.py "$MODEL" "$DATA"
+        python3 ../scripts/faraday_fit.py "$MODEL" "$DATA"
     done
 done
 
@@ -28,7 +28,7 @@ for KEY in "${!EXTRA_MODELS[@]}"; do
     for DATA in ../files/"$SOURCE_DIR"/QU_text/*"$KEY"*.txt; do
         for MODEL in ${EXTRA_MODELS[$KEY]}; do
             echo "Running extra model $MODEL for $DATA..."
-            python3 ../scripts/faraday_obs_fit.py "$MODEL" "$DATA"
+            python3 ../scripts/faraday_fit.py "$MODEL" "$DATA"
         done
     done
 done

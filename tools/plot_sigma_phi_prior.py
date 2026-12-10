@@ -40,7 +40,7 @@ N_DEFAULT = (2.0, 5.0, 20.0, 50.0)   # those inside N_PRIOR are plotted
 
 def epoch_channels(data_file):
     """
-    λ² and Jeffreys weights of one epoch's channels, flagged as in faraday_obs_fit.py.
+    λ² and Jeffreys weights of one epoch's channels, flagged as in faraday_fit.py.
 
     Args:
         data_file: QU text file

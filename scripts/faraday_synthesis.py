@@ -100,7 +100,7 @@ def summarise_ism_rm(target, input_files, output_path):
       RM_iono  : mean spinifex ionospheric RM within ±IONO_HALF_WINDOW_MIN of the epoch
       RM_ISM   : RM_peak - (RM_iono - PHI_SYS)
     plus the median RM_ISM over epochs and the error on that median, which can be used
-    as the baseline PHI_ISM (and its uncertainty) in faraday_obs_fit.py.
+    as the baseline PHI_ISM (and its uncertainty) in faraday_fit.py.
     """
     rows = []
     for f in input_files:
@@ -179,7 +179,7 @@ def process_target(target):
             print(f"Skipping {base_name} (already fit).")
             continue
 
-        # Same flagging as faraday_obs_fit.py, so RM synthesis and the fits use the same channels
+        # Same flagging as faraday_fit.py, so RM synthesis and the fits use the same channels
         flagging = load_flagging_config(input_file, FLAGGING_CONFIG_FILE)
 
         load_result = DataLoader.load_physical_with_fit(input_file, I_model='polynomial',

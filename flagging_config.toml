@@ -1,5 +1,5 @@
 # =============================================================================
-# Flagging configuration for faraday_obs_fit.py
+# Flagging configuration for faraday_fit.py
 #
 # The [default] block applies to all datasets.
 # Each [[overrides]] block applies when any substring in 'match' is found
