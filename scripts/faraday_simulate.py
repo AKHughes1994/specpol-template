@@ -1632,12 +1632,12 @@ def plot_paper_example(results: FaradayFitter,
 
 
 # =============================================================================
-# CONFIGURABLE TEST SCENARIO
+# SIMULATE AND FIT
 # =============================================================================
 
-def run_test_scenario():
+def run_simulation():
     """
-    Flexible test scenario - easily add/remove components and modify settings.
+    Simulate and fit one scenario - easily add/remove components and modify settings.
 
     This function is partitioned into clear sections for easy modification:
     - TRUE MODEL CONFIGURATION
@@ -1649,7 +1649,7 @@ def run_test_scenario():
     """
 
     print("\n" + "="*80)
-    print("FLEXIBLE TEST SCENARIO")
+    print("SIMULATION")
     print("="*80)
 
     # =========================================================================
@@ -1697,11 +1697,11 @@ def run_test_scenario():
     freq_ghz, channels_from_data = get_channel_freqs_ghz()
 
     # Saved fit for this fit model (MODEL_TO_FIT, or the truth's components), named
-    # by component type, e.g. test_results_SST.pkl
+    # by component type, e.g. simulate_results_SST.pkl
     fit_spec = MODEL_TO_FIT if MODEL_TO_FIT is not None else (
         'S' * len(THIN_COMPONENTS) + 'P' * len(POWERLAW_COMPONENTS) + 'T' * len(THICK_COMPONENTS))
     fit_tag = ''.join(kind * fit_spec.count(kind) for kind in 'SPT')
-    pkl_path = output_dir / f"test_results_{fit_tag}.pkl"
+    pkl_path = output_dir / f"simulate_results_{fit_tag}.pkl"
 
     # SKIP_IF_EXISTS: a saved fit is only valid for the noise realisation it was fitted
     # to, so keep the existing data file rather than simulating new data
@@ -1748,7 +1748,7 @@ def run_test_scenario():
             data,
             I_fitter=I_fitter,
             title=None,
-            filename="test_data.png",
+            filename="simulate_data.png",
             output_dir=output_dir
         )
 
@@ -1757,7 +1757,7 @@ def run_test_scenario():
         plot_spectral_index_diagnostic(
             data, true_model, stokes_i,
             component_labels=[info['label'] for info in true_component_info],
-            filename="test_spectral_index_prefit.png",
+            filename="simulate_spectral_index_prefit.png",
             output_dir=output_dir
         )
 
@@ -1895,7 +1895,7 @@ def run_test_scenario():
 
     # As in faraday_fit.py: RM ordering on, TIE_RM from source_config.py (sampler settings there too)
     setup = FitSetup(fit_model, priors, data, enforce_ordering=True, tie_phi_rm=TIE_RM, lambda_sq_ref=lambda_sq_ref)
-    plot_sigma_phi_prior(setup, filename="test_sigma_phi_prior.png", output_dir=output_dir)
+    plot_sigma_phi_prior(setup, filename="simulate_sigma_phi_prior.png", output_dir=output_dir)
     print(f"\nFit parameters: {setup.ndim}")
 
     print("\n[6] Running NESTED SAMPLING...")
@@ -1959,7 +1959,7 @@ def run_test_scenario():
             data, true_model, stokes_i,
             component_labels=[info['label'] for info in true_component_info],
             results=results,
-            filename="test_spectral_index_fit.png",
+            filename="simulate_spectral_index_fit.png",
             output_dir=output_dir
         )
 
@@ -1969,22 +1969,22 @@ def run_test_scenario():
             results,
             true_model=true_model,
             title=None,
-            filename="test_presentation.png",
+            filename="simulate_presentation.png",
             output_dir=output_dir
         )
         plot_fdf_stacked(
             results,
             true_model=true_model,
-            filename="test_fdf_stacked.png",
+            filename="simulate_fdf_stacked.png",
             output_dir=output_dir
         )
         plot_paper_example(
             results,
             true_model=true_model,
-            filename="test_paper_example.pdf",
+            filename="simulate_paper_example.pdf",
             output_dir=output_dir
         )
-        results.save_json(output_dir / f"test_results_{fit_tag}.json")
+        results.save_json(output_dir / f"simulate_results_{fit_tag}.json")
 
     else:
         # --- Determine if we should plot truths or medians ---
@@ -2100,7 +2100,7 @@ def run_test_scenario():
             results,
             I_fitter=I_fitter,
             title=None,
-            filename="test_fit.png",
+            filename="simulate_fit.png",
             output_dir=output_dir,
             plot_fdf_posterior_samples=True,
             clean_fdf=rmsynth['clean'],
@@ -2117,21 +2117,21 @@ def run_test_scenario():
             method=plot_method,
             truths=truths_cartesian,
             title=None,
-            filename="test_corner_cartesian.png",
+            filename="simulate_corner_cartesian.png",
             output_dir=output_dir
         )
 
         # --- Post-processing: mode detection and derived parameters ---
         pconfig = ProcessingConfig(
-            filename_prefix='test',
+            filename_prefix='simulate',
             detect_multiple_modes=True,
             kde_bandwidth='scott',
             plot_diagnostics=True,
-            plot_dir=output_dir / "test_modes/",
+            plot_dir=output_dir / "simulate_modes/",
             verbose=False,
         )
         results = process_posterior_modes(results, pconfig)
-        results.save_json(output_dir / f"test_results_{fit_tag}.json")
+        results.save_json(output_dir / f"simulate_results_{fit_tag}.json")
         results.print_summary()
 
         # --- Derived (polar) corner plot ---
@@ -2144,7 +2144,7 @@ def run_test_scenario():
             setup=results.setup,
             method=plot_method,
             title=None,
-            filename="test_corner_polar.png",
+            filename="simulate_corner_polar.png",
             truths=truths_derived,
             output_dir=output_dir
         )
@@ -2153,7 +2153,7 @@ def run_test_scenario():
         plot_convergence(
             results,
             title=None,
-            filename="test_convergence.png",
+            filename="simulate_convergence.png",
             output_dir=output_dir
         )
 
@@ -2163,20 +2163,20 @@ def run_test_scenario():
                 results,
                 title=None,
                 model_method='representative',
-                filename="test_fdf.png",
+                filename="simulate_fdf.png",
                 output_dir=output_dir,
                 plot_posterior_samples=True
             )
 
         # --- Thick components' |P(λ²)| across the band (skipped without T components) ---
-        plot_thick_component_band_response(results, filename="test_thick_band.png", output_dir=output_dir)
+        plot_thick_component_band_response(results, filename="simulate_thick_band.png", output_dir=output_dir)
 
         # --- Presentation summary (landscape 4-panel) ---
         plot_presentation_summary(
             results,
             true_model=true_model,
             title=None,
-            filename="test_presentation.png",
+            filename="simulate_presentation.png",
             output_dir=output_dir,
             phi_range=40
         )
@@ -2185,7 +2185,7 @@ def run_test_scenario():
         plot_fdf_stacked(
             results,
             true_model=true_model,
-            filename="test_fdf_stacked.png",
+            filename="simulate_fdf_stacked.png",
             output_dir=output_dir
         )
 
@@ -2193,12 +2193,12 @@ def run_test_scenario():
         plot_paper_example(
             results,
             true_model=true_model,
-            filename="test_paper_example.pdf",
+            filename="simulate_paper_example.pdf",
             output_dir=output_dir
         )
 
     print(f"\n{'='*80}")
-    print("TEST COMPLETE!")
+    print("SIMULATION COMPLETE")
     print(f"{'='*80}")
     print(f"All outputs saved to: {output_dir}/")
     print(f"{'='*80}\n")
@@ -2212,7 +2212,7 @@ def run_test_scenario():
 
 if __name__ == "__main__":
 
-    # Run the flexible test scenario
+    # Simulate and fit
     t_start = time.perf_counter()
-    results = run_test_scenario()
+    results = run_simulation()
     print(f"\nRun time: {time.perf_counter() - t_start:.1f} s")
