@@ -15,6 +15,20 @@ where $I(\theta)$ is the Fisher information. $\sqrt{I}$ measures how fast the mo
 - It doesn't depend on how θ is parameterised: σ_φ, σ_φ² or ln σ_φ all give the same prior.
 - It depends on the experiment (which channels and how noisy each is), but not on the measured values. It's a prior, not a fit to the data.
 
+### Why the Fisher information does this
+
+Nudge θ by a small amount δθ and the model spectrum changes. The Fisher information is the sum over channels of that change squared, in units of each channel's noise. So $\sqrt{I}\,\delta\theta$ is how many noise σ the spectrum moves: if it's well above 1, the data can tell θ and θ + δθ apart; if it's well below 1, they can't.
+
+Turn that around and $\sqrt{I(\theta)}$ counts how many distinguishable models there are per unit θ near θ. A prior ∝ $\sqrt{I}$ therefore gives every distinguishable model the same prior weight. It doesn't spend prior mass on values the data can't separate, and it doesn't starve values the data resolve finely.
+
+For σ_φ that reads directly off the spectrum:
+
+- **Small σ_φ.** The thick component looks like a thin one, and widening it a little barely changes P(λ²): the change goes as σ_φ, not as a constant. Few distinguishable models means little prior mass, falling to zero at σ_φ = 0.
+- **σ_φ where the band depolarises the component.** Here a small change in width visibly changes how fast |P| falls across the band. Many distinguishable models means the most prior mass.
+- **Large σ_φ.** The component is already depolarised everywhere in the band, so P ≈ 0 and widening it further changes nothing. Again few distinguishable models, so little prior mass.
+
+Because the information depends on which λ² the band covers, the same reasoning puts the peak at different σ_φ for different bands. That's why the prior is computed from your channels (§5).
+
 ## 2. Why σ_φ gets a Jeffreys prior
 
 σ_φ has no natural scale on which to be uniform, and the obvious choices change model selection in ways that have nothing to do with the data:
@@ -81,6 +95,16 @@ The last row is why σ_max matters. For slab-like components the tail isn't norm
 ## 4. How we compute it
 
 Apart from N = 2, $g_N'$ has no closed form, so the prior is computed numerically on a grid. It's computed once per fit setup, before sampling, and is the same for every likelihood call. Nothing is fitted or estimated from the data: the grid is just a way to evaluate the boxed formula above.
+
+**What a node is.** A node is one grid point where the prior is computed exactly. Evaluating the formula is too slow to do at every sampler step, so the code computes it once at a fixed set of values and builds a lookup table:
+
+- **N nodes.** 64 values of N, spaced evenly in log N across the N prior.
+- **σ_φ nodes.** 2048 values of σ_φ, spaced evenly from 0 to σ_max.
+- **The table.** The prior at all 64 × 2048 combinations.
+
+When the sampler asks for an N or σ_φ that falls between nodes, which it nearly always does, the value is interpolated from the neighbouring nodes. More nodes make the table finer and slower to build. The defaults are far finer than the prior's own structure, so interpolation adds a negligible error.
+
+The $g_N'$ table in §4.1 works the same way, with 4096 x nodes.
 
 ### 4.1 Tabulating $g_N'$ (`thick_response_derivative_table`)
 
