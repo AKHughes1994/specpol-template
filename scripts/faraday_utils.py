@@ -488,7 +488,7 @@ class ThickComponent:
 
         # Other N: numerical integral. Grid half-width (in σ_φ) and point count follow
         # f(N) = a * N^b + c, with (a, b, c) = THICK_NSIG_FIT and THICK_NPHI_FIT from
-        # source_config.py (calibrated by tools/setup_lambda_sq_properties.py).
+        # source_config.py (calibrated by scripts/setup_lambda_sq_properties.py).
         _nsig_a, _nsig_b, _nsig_c = THICK_NSIG_FIT
         _nphi_a, _nphi_b, _nphi_c = THICK_NPHI_FIT
 

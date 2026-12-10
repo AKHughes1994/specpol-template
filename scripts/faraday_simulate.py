@@ -550,7 +550,7 @@ def get_channel_freqs_ghz():
     missing = set(BANDS) - set(LAMBDA_SQ_SETUP.split('+'))
     if missing:   # the sigma_phi limit and thick-component grid may not cover these bands
         print(f"WARNING: λ² properties were set up for {LAMBDA_SQ_SETUP}, not {'+'.join(sorted(missing))}; "
-              f"run tools/setup_lambda_sq_properties.py")
+              f"run scripts/setup_lambda_sq_properties.py")
     return meerkat_channels_ghz(BANDS, N_CHAN), False
 
 

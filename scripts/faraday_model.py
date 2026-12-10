@@ -157,7 +157,7 @@ def load_lambda_sq_grid(path):
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(
-            f"λ² grid file not found: {path}. Create it with tools/setup_lambda_sq_properties.py, "
+            f"λ² grid file not found: {path}. Create it with scripts/setup_lambda_sq_properties.py, "
             f"or set JEFFREYS_CHANNELS = 'observation' in source_config.py"
         )
     table = np.loadtxt(path, comments='#', ndmin=2)

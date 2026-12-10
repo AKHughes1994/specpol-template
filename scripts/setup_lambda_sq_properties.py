@@ -44,7 +44,7 @@ Outputs
         channels kept per epoch and band and combined, how many epochs keep each channel, and the
         Jeffreys sigma_phi prior on each channel set at the new upper limit
 
-Run:  python3 tools/setup_lambda_sq_properties.py [--yes]
+Run:  python3 scripts/setup_lambda_sq_properties.py [--yes]
 Every run calibrates from scratch and nothing is read back from
 earlier runs. Kept fast by stopping each N's search at the first passing grid,
 integrating each reference once (reused by the final check), and rotating the

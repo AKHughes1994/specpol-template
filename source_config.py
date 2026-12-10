@@ -36,7 +36,7 @@ LAMBDA_SQ_REF    = 0.05   # m²; ~band centre. psi_0 is sampled referenced to th
 
 # Default MeerKAT bands, any of UHF, L, S0-S4 (MEERKAT_BAND_GHZ in faraday_utils.py). Simulated by
 # faraday_simulate.py unless SIM_BANDS or USE_DATA_CHANNELS is set (below), and added to your QU
-# text channels by tools/setup_lambda_sq_properties.py. None -> no default bands
+# text channels by scripts/setup_lambda_sq_properties.py. None -> no default bands
 MEERKAT_BANDS  = ['L']
 MEERKAT_N_CHAN = 1024   # equal channels per band
 
@@ -175,7 +175,7 @@ PHI_ISM_RANGE    = 3.5 * PHI_ISM_SIGMA  # truncation half-width; 0 -> fixed at P
 #   ('log_uniform', 3.0, 50.0)  a lower bound ~1/6 the RMTF FWHM breaks the S/T degeneracy
 #   ('uniform', 0.0, 50.0) or ('fixed', 10.0)
 # Jeffreys channels: a grid file (columns freq_Hz, lambda_sq, weight; written by
-# tools/setup_lambda_sq_properties.py) gives every epoch the same prior; 'observation' uses each
+# scripts/setup_lambda_sq_properties.py) gives every epoch the same prior; 'observation' uses each
 # epoch's own unflagged channels, weighted by 2 / (Q_err² + U_err²)
 JEFFREYS_CHANNELS  = BASE_DIR / 'files' / SOURCE_DIR / f'{SOURCE_DIR}_lambda_sq_grid.txt'
 JEFFREYS_N_NODES   = 64     # N nodes, log-spaced over the N prior range
@@ -197,7 +197,7 @@ BETA_PRIOR = ('uniform', -5.0, 5.0)
 # half-width N_SIG * sigma_phi and N_PHI points, where N_SIG(N) and N_PHI(N) =
 # a * N**b + c. Defaults: MeerKAT L-band (0.85-1.8 GHz), sigma_phi = 50 and
 # phi_peak = 500 rad/m². For another band or wider priors run
-# tools/setup_lambda_sq_properties.py, which offers to update these lines.
+# scripts/setup_lambda_sq_properties.py, which offers to update these lines.
 THICK_NSIG_FIT = (19.556, -2.190, 1.316)     # (a, b, c): grid half-width in sigma_phi units
 THICK_NPHI_FIT = (7252.291, -4.310, 55.407)  # (a, b, c): grid points (rounded to odd)
 

@@ -2,7 +2,7 @@
 
 Source-agnostic template of the broadband QU-fitting and RM synthesis pipeline. Copy this whole directory for each new source, set the source in `source_config.py`, drop in the polkat JSON files, and run.
 
-The pipeline decomposes broadband complex polarisation spectra $P(\lambda^2) = Q + iU$ into a sum of phenomenological Faraday components (thin screens, thick screens, power-law screens) using Bayesian nested sampling via [dynesty](https://dynesty.readthedocs.io), then selects the simplest model consistent with the data via the Bayesian evidence. See `EXAMPLE.md` for a worked example of the fitting API.
+The pipeline decomposes broadband complex polarisation spectra $P(\lambda^2) = Q + iU$ into a sum of phenomenological Faraday components (thin screens, thick screens, power-law screens) using Bayesian nested sampling via [dynesty](https://dynesty.readthedocs.io), then selects the simplest model consistent with the data via the Bayesian evidence. See `EXAMPLE.md` for a worked example of the fitting API. `JEFFREYS_PRIOR.md` explains the Jeffreys prior on the thick-component width σ_φ and how it is computed.
 
 ---
 
@@ -23,7 +23,7 @@ cd /path/to/<SOURCE>/Specpol
 4. **RM synthesis** — `python3 scripts/faraday_synthesis.py`. **Run this before fitting**: its RM-CLEAN components set the Faraday-depth prior range for each epoch (`REQUIRE_RMCLEAN` in `faraday_fit.py`), and it writes the per-epoch ISM RM estimate to `rmsynth/target/target_ism_rm.txt`.
 5. **ISM RM prior (optional)** — set `PHI_ISM` in `source_config.py` to the median from `target_ism_rm.txt` and `CONSTRAIN_ISM_RM = True` to pin the first S/P component's RM to ISM + ionosphere.
 6. **Flagging** — inspect `plots/target/*/..._flagging_diagnostic.png` and add per-epoch `[[overrides]]` (RFI ranges, clip thresholds) to `flagging_config.toml` as needed.
-7. **λ² properties** — needed if you fit `T` components. `python3 tools/setup_lambda_sq_properties.py` sets up everything that depends on the channels, from your QU text files (flagged as the fit flags them) plus the default `MEERKAT_BANDS`:
+7. **λ² properties** — needed if you fit `T` components. `python3 scripts/setup_lambda_sq_properties.py` sets up everything that depends on the channels, from your QU text files (flagged as the fit flags them) plus the default `MEERKAT_BANDS`:
    - prints the λ² properties of each band and of all combined: RMTF FWHM, largest scale π/λ²_min, largest |φ| √3/δλ², and W_max (the widest Faraday-thick width the band is sensitive to, Rudnick & Cotton 2023);
    - recommends the σ_φ upper limit (2 × the largest W_max of any band) and narrows `PHI_MIN`/`PHI_MAX` to the largest |φ| if they are wider;
    - calibrates the thick-component integration grid (`THICK_NSIG_FIT`/`THICK_NPHI_FIT`) at that upper limit on every channel;
@@ -70,6 +70,7 @@ Pipeline scripts (run from any directory; paths are resolved from `BASE_DIR` in 
 | `faraday_fit.py` | Main fitting script: `python3 faraday_fit.py <MODEL_TYPE> <QU_text_file>`. `MODEL_TYPE` is a string of `S` (thin), `T` (thick), `P` (power-law) components, e.g. `S`, `ST`, `SST`, `PP`. |
 | `faraday_synthesis.py` | RM synthesis + RM-CLEAN on every epoch with [RM-Tools](https://github.com/CIRADA-Tools/RM-Tools) `rmsynth1d`/`rmclean1d`; outputs to `rmsynth/target/`. Optional args override the target directories. |
 | `faraday_simulate.py` | Simulates a dataset from a user-specified model and fits it with the same pipeline (validation, prior tests). Simulates the default `MEERKAT_BANDS`, or `SIM_BANDS`, or your QU text channels with `USE_DATA_CHANNELS = True` (Simulation section of `source_config.py`, with `SIM_N_CHAN`, `SNR` and the Stokes I spectrum). Outputs to `simulated/`, with a subdirectory per band combination (e.g. `simulated/L_S0/`). |
+| `setup_lambda_sq_properties.py` | Everything that depends on the channels (step 7): λ² properties, σ_φ and φ limits, the thick-component integration grid and the Jeffreys λ² grid file; offers to update `source_config.py`. Writes `results/` and `plots/prior_calibration_diagnostics/`: the grid calibration and the channels kept per epoch and band with the Jeffreys σ_φ prior on each. |
 
 ## Tools (`tools/`)
 
@@ -79,7 +80,6 @@ Run from any directory; paths are resolved from `BASE_DIR` in `source_config.py`
 |---|---|
 | `run_spinifex.py` | Ionospheric RMs from spinifex in a window around each epoch (position and time read from the QU text headers). |
 | `compare_models.py` | Evidence-based model selection: simplest model within $\Delta \ln Z \leq 10$ of the best. Stops if an epoch's thick-component models used different σ_φ priors. |
-| `setup_lambda_sq_properties.py` | Everything that depends on the channels (step 7): λ² properties, σ_φ and φ limits, the thick-component integration grid and the Jeffreys λ² grid file; offers to update `source_config.py`. Writes `results/` and `plots/prior_calibration_diagnostics/`: the grid calibration and the channels kept per epoch and band with the Jeffreys σ_φ prior on each. |
 | `plot_sigma_phi_prior.py` | Jeffreys σ_φ prior on the shared λ² grid against each epoch's own flagged channels, at a few N, with no fitting; writes `plots/target/sigma_phi_prior_diagnostic.png` and a table of the largest CDF difference per epoch. Run after `setup_lambda_sq_properties.py`. |
 | `plot_s_components.py` | Time series of S-component parameters (iono-corrected RM) for one model type. |
 | `run_all_model.sh`, `run_best_models.sh` | Batch runners (above). |
@@ -92,7 +92,7 @@ Run from any directory; paths are resolved from `BASE_DIR` in `source_config.py`
 Specpol/
 ├── source_config.py        ← settings shared by every tool
 ├── flagging_config.toml
-├── scripts/                ← library modules
+├── scripts/                ← library modules and pipeline scripts
 ├── tools/                  ← runnable tools and batch runners
 ├── deprecated/             ← superseded tools, kept for reference
 ├── files/
