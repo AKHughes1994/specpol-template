@@ -61,7 +61,7 @@ Averaged over the noise, $E[n_i] = 0$ removes the first term, leaving
 
 $$E\left[\chi^2(\theta + \delta\theta) - \chi^2(\theta)\right] = \sum_i \frac{(\Delta m_i)^2}{\sigma_i^2} = \Delta\chi^2 = I \delta\theta^2.$$
 
-*(b) The 1σ error on θ is $1/\sqrt{I}$.* Let $\hat\theta$ be the best fit and $r_i = d_i - m_i(\hat\theta)$ its residuals. Step a small δ away from it. To first order the model moves by $\frac{\partial m_i}{\partial\theta}\delta$, so the residuals become $r_i - \frac{\partial m_i}{\partial\theta}\delta$ and
+*(b) The 1σ error on θ is 1/√I.* Let $\hat\theta$ be the best fit and $r_i = d_i - m_i(\hat\theta)$ its residuals. Step a small δ away from it. To first order the model moves by $\frac{\partial m_i}{\partial\theta}\delta$, so the residuals become $r_i - \frac{\partial m_i}{\partial\theta}\delta$ and
 
 $$\chi^2(\hat\theta + \delta) = \sum_i \frac{1}{\sigma_i^2}\left(r_i - \frac{\partial m_i}{\partial\theta}\delta\right)^2.$$
 
@@ -182,7 +182,7 @@ When the sampler asks for an N or σ_φ that falls between nodes, which it nearl
 
 The $dg_N/dx$ table in §4.1 works the same way, with 4096 x nodes.
 
-### 4.1 Tabulating $dg_N/dx$ (`thick_response_derivative_table`)
+### 4.1 Tabulating dg_N/dx (`thick_response_derivative_table`)
 
 - **x grid.** 4096 points, evenly spaced on $[0, x_\text{max}]$ with $x_\text{max} = \sigma_\text{max} \lambda^2_\text{max}$, the largest σ_φ λ² any channel can reach.
 - **t grid.** One shared grid for every N, integrated with the trapezoid rule:
