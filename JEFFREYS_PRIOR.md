@@ -17,13 +17,41 @@ where $I(\theta)$ is the Fisher information. $\sqrt{I}$ measures how fast the mo
 
 ### Why the Fisher information does this
 
-Let the model predict $m_i(\theta)$ in channel $i$, with Gaussian noise $\sigma_i$, so $\ln\mathcal{L} = -\tfrac{1}{2}\chi^2 = -\tfrac{1}{2}\sum_i (d_i - m_i)^2/\sigma_i^2$.
+Let the model predict $m_i(\theta)$ in channel $i$. The data are $d_i = m_i(\theta) + n_i$, where the noise $n_i$ is Gaussian with mean 0 and variance $\sigma_i^2$, independent between channels. The log-likelihood is
 
-1. **The Fisher information is a sum of squared slopes.** $\partial\ln\mathcal{L}/\partial\theta = \sum_i (d_i - m_i) \frac{\partial m_i}{\partial\theta} \frac{1}{\sigma_i^2}$. At the true θ, $d_i - m_i$ is the noise: independent between channels, with variance $\sigma_i^2$. Squaring and averaging, the cross terms vanish:
-$$I(\theta) = \sum_i \left(\frac{\partial m_i}{\partial\theta}\right)^2 \frac{1}{\sigma_i^2}.$$
-2. **That is how far apart two nearby models are.** Change θ by δθ, so each channel moves by $\Delta m_i \approx \frac{\partial m_i}{\partial\theta} \delta\theta$. The two model spectra differ by
-$$\Delta\chi^2 = \sum_i \left(\frac{\Delta m_i}{\sigma_i}\right)^2 = I \delta\theta^2, \qquad \sqrt{\Delta\chi^2} = \sqrt{I} \delta\theta.$$
-3. **And that is whether the data can tell them apart.** If the data come from θ, fitting θ + δθ instead worsens the χ² by about Δχ² on average, and Δχ² = 1 is the usual 1σ boundary. So $\sqrt{I} \delta\theta$ is how many σ separate the two models, combining every channel in quadrature (not the shift in any one channel). Equivalently, $1/\sqrt{I}$ is the smallest possible 1σ error on θ (the Cramér–Rao bound), so $\sqrt{I} \delta\theta$ is δθ measured in error bars.
+$$\ln\mathcal{L}(\theta) = -\frac{1}{2}\sum_i \frac{(d_i - m_i(\theta))^2}{\sigma_i^2} + \text{const}.$$
+
+**Step 1: differentiate.** By the chain rule, the derivative of $(d_i - m_i)^2$ with respect to θ is $2(d_i - m_i) \times (-\partial m_i/\partial\theta)$, so
+
+$$\frac{\partial\ln\mathcal{L}}{\partial\theta} = -\frac{1}{2}\sum_i \frac{2(d_i - m_i)}{\sigma_i^2}\left(-\frac{\partial m_i}{\partial\theta}\right) = \sum_i (d_i - m_i)\frac{1}{\sigma_i^2}\frac{\partial m_i}{\partial\theta}.$$
+
+At the true θ, $d_i - m_i = n_i$. Write $a_i = \frac{1}{\sigma_i^2}\frac{\partial m_i}{\partial\theta}$, which is a fixed number for each channel (not random). Then
+
+$$\frac{\partial\ln\mathcal{L}}{\partial\theta} = \sum_i n_i a_i.$$
+
+**Step 2: square it.** A squared sum is a double sum over every pair of channels:
+
+$$\left(\frac{\partial\ln\mathcal{L}}{\partial\theta}\right)^2 = \Big(\sum_i n_i a_i\Big)\Big(\sum_j n_j a_j\Big) = \sum_i\sum_j n_i n_j a_i a_j.$$
+
+**Step 3: average over noise realisations.** The Fisher information is the expectation E[·] of this square, the average over many independent draws of the noise. Only the $n$'s are random, so
+
+$$I(\theta) = E\left[\sum_i\sum_j n_i n_j a_i a_j\right] = \sum_i\sum_j E[n_i n_j] a_i a_j.$$
+
+For two different channels ($i \ne j$) the noise is independent with mean 0, so $E[n_i n_j] = E[n_i]E[n_j] = 0$: every cross term vanishes. For the same channel ($i = j$), $E[n_i^2] = \sigma_i^2$, the variance. Only the $i = j$ terms survive:
+
+$$I(\theta) = \sum_i \sigma_i^2 a_i^2 = \sum_i \sigma_i^2 \frac{1}{\sigma_i^4}\left(\frac{\partial m_i}{\partial\theta}\right)^2 = \sum_i \frac{1}{\sigma_i^2}\left(\frac{\partial m_i}{\partial\theta}\right)^2.$$
+
+So the Fisher information is the sum over channels of the model's slope squared, in units of each channel's noise.
+
+**Step 4: that is how far apart two nearby models are.** Change θ by a small δθ. To first order, each channel moves by
+
+$$\Delta m_i = \frac{\partial m_i}{\partial\theta}\delta\theta.$$
+
+The difference between the two model spectra, in noise units and summed over channels, is
+
+$$\Delta\chi^2 = \sum_i \frac{(\Delta m_i)^2}{\sigma_i^2} = \delta\theta^2 \sum_i \frac{1}{\sigma_i^2}\left(\frac{\partial m_i}{\partial\theta}\right)^2 = I(\theta) \delta\theta^2, \qquad \text{so} \qquad \sqrt{\Delta\chi^2} = \sqrt{I(\theta)} \delta\theta.$$
+
+**Step 5: that is whether the data can tell them apart.** If the data come from θ, fitting θ + δθ instead makes the χ² worse by about Δχ² on average, and Δχ² = 1 is the usual 1σ boundary. So $\sqrt{I} \delta\theta$ is how many σ separate the two models, combining every channel in quadrature (not the shift in any one channel). Equivalently, $1/\sqrt{I}$ is the smallest possible 1σ error on θ (the Cramér–Rao bound), so $\sqrt{I} \delta\theta$ is δθ measured in error bars.
 
 Turn that around and $\sqrt{I(\theta)}$ counts how many distinguishable models there are per unit θ near θ. A prior ∝ $\sqrt{I}$ therefore gives every distinguishable model the same prior weight. It doesn't spend prior mass on values the data can't separate, and it doesn't starve values the data resolve finely.
 
