@@ -6,9 +6,6 @@ per-epoch summary text files.
 
 import json
 import re
-import sys
-from datetime import datetime
-from itertools import product
 from pathlib import Path
 
 from astropy.time import Time
@@ -19,9 +16,14 @@ from astropy.time import Time
 
 ITERATE_ALL = True   # False → process TEST_DIR only
 
-from source_config import SOURCE_DIR   # subdirectory name under ../files and ../results
+import sys
 
-BASE_DIR    = Path(__file__).resolve().parent.parent
+# Library modules are in scripts/, source_config.py at the repository root
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'scripts'),
+                str(Path(__file__).resolve().parent.parent)]
+
+from source_config import BASE_DIR, SOURCE_DIR   # SOURCE_DIR: subdirectory of files/ and results/
+
 RESULTS_DIR = BASE_DIR / 'results' / SOURCE_DIR
 QU_TEXT_DIR = BASE_DIR / 'files' / SOURCE_DIR / 'QU_text'
 SUMMARY_DIR = BASE_DIR / 'files' / SOURCE_DIR / 'summary'
@@ -94,6 +96,50 @@ def _parse_model_type(filename):
     stem = stem.replace('_results', '')         # strip _results
     parts = stem.split('_')
     return parts[-1]                            # last token is model type
+
+
+def _sigma_phi_prior_settings(mtype, data):
+    """
+    The thick-component sigma_phi prior settings of one model.
+
+    Args:
+        mtype: Model type, e.g. 'ST'
+        data: Results JSON of that model
+
+    Returns:
+        frozenset of the sigma_phi prior specs and Jeffreys prior settings
+    """
+    if 'priors' not in data:
+        raise ValueError(
+            f"{mtype}: results JSON has no 'priors' block (fitted before the priors were "
+            f"saved); refit it"
+        )
+    specs = {json.dumps(c['sigma_phi']) for c in data['priors'].values()
+             if isinstance(c, dict) and c.get('type') == 'ThickComponent'}
+    jeffreys = {json.dumps(v, sort_keys=True)
+                for v in data.get('sigma_phi_jeffreys', {}).values()}
+    return frozenset(specs | jeffreys)
+
+
+def _check_sigma_phi_priors(all_models, epoch_name):
+    """
+    Raise if the models with thick components in one epoch used different sigma_phi priors.
+
+    Evidences are only comparable between models fitted with the same priors, so
+    the sigma_phi spec and, for Jeffreys priors, the channel grid (file hash, λ²
+    range, number of channels), sigma_max, N range and node counts must match.
+
+    Args:
+        all_models: {model type: results JSON}
+        epoch_name: Epoch directory name, for the error message
+    """
+    settings = {m: _sigma_phi_prior_settings(m, d) for m, d in all_models.items() if 'T' in m}
+    if len(set(settings.values())) > 1:
+        lines = [f"  {m}: {sorted(s)}" for m, s in sorted(settings.items())]
+        raise ValueError(
+            f"{epoch_name}: models were fitted with different sigma_phi priors, so their "
+            f"evidences can't be compared. Refit them with the same settings:\n" + "\n".join(lines)
+        )
 
 
 def _is_p_model(model_type):
@@ -347,6 +393,8 @@ def process_epoch(epoch_dir):
     for jf in json_files:
         mtype = _parse_model_type(jf.name)
         all_models[mtype] = _load_json(jf)
+
+    _check_sigma_phi_priors(all_models, epoch_dir.name)
 
     # Partition by category
     p_models      = {k: v for k, v in all_models.items() if _is_p_model(k)}

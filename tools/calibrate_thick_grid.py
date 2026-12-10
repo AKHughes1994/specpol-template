@@ -38,7 +38,7 @@ source_config.py by hand, plus
     results/thick_grid_calibration/thick_grid_sweep.txt   (best grid per N)
     plots/thick_grid_calibration/thick_grid_vs_N.png
 
-Run from code/:  python3 calibrate_thick_grid.py
+Run:  python3 tools/calibrate_thick_grid.py
 Self-contained: every run calibrates from scratch and nothing is read back from
 earlier runs. Kept fast by stopping each N's search at the first passing grid,
 integrating each reference once (reused by the final check), and rotating the
@@ -56,6 +56,12 @@ matplotlib.use('Agg')  # save files only, no plot windows
 import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 from numba import njit, prange
+
+from pathlib import Path
+
+# Library modules are in scripts/, source_config.py at the repository root
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'scripts'),
+                str(Path(__file__).resolve().parent.parent)]
 
 from faraday_utils import ThickComponent, C_LIGHT
 from source_config import BASE_DIR, SOURCE_DIR, PHI_MIN, PHI_MAX
@@ -326,7 +332,7 @@ def main():
 
     print()
     print_widths(lambda_sq)
-    print("Paste into code/source_config.py (Thick-component integration grid):")
+    print("Paste into source_config.py (Thick-component integration grid):")
     print(f"THICK_NSIG_FIT = ({nsig_fit[0]:.3f}, {nsig_fit[1]:.3f}, {nsig_fit[2]:.3f})")
     print(f"THICK_NPHI_FIT = ({nphi_fit[0]:.3f}, {nphi_fit[1]:.3f}, {nphi_fit[2]:.3f})")
 

@@ -2,7 +2,7 @@
 
 A step-by-step guide to loading data, building a model, specifying priors, and running a Bayesian nested sampling fit. This document is intended as a practical reference; a more detailed treatment of the formalism, flagging options, post-processing, and model comparison is in [PLACEHOLDER — fitting pipeline guide].
 
-All examples assume you are running from `code/` and that the five core modules (`faraday_data`, `faraday_utils`, `faraday_model`, `faraday_plot`, `faraday_processing`) are importable from the same directory.
+All examples assume the five core modules (`faraday_data`, `faraday_utils`, `faraday_model`, `faraday_plot`, `faraday_processing`) in `scripts/` and `source_config.py` at the repository root are importable, i.e. `scripts/` and the repository root are on `sys.path` (the tools in `tools/` set this up themselves).
 
 ---
 
@@ -23,7 +23,7 @@ data, I_fitter = DataLoader.load_physical_with_fit(
 
 `data` is a `PolarizationData` object containing fractional `Q`, `U` and their propagated errors. `I_fitter` holds the Stokes I fit parameters.
 
-If you want to pass a channel flagging configuration, see `FlaggingConfig` in `faraday_data.py` and `flagging_config.toml` for the per-epoch overrides — this is handled automatically by `faraday_obs_fit.py` and you normally do not need to configure it by hand.
+If you want to pass a channel flagging configuration, `load_flagging_config(data_file, FLAGGING_CONFIG_FILE)` in `faraday_data.py` builds the `FlaggingConfig` for one epoch from `flagging_config.toml` (defaults plus per-epoch overrides). `faraday_obs_fit.py`, `faraday_synthesis.py` and `build_lambda_sq_grid.py` all use it, so they flag the same channels; you normally do not need to configure it by hand.
 
 ---
 
@@ -73,10 +73,11 @@ Scalar parameters (`phi_rm`, `phi_peak`, `sigma_phi`, `N`, `beta`, `a`, `b`) acc
 | Syntax | Description |
 |---|---|
 | `('uniform', min, max)` | Uniform between `min` and `max` |
-| `('log_uniform', min, max)` | Log-uniform (Jeffreys prior); both bounds must be > 0 |
+| `('log_uniform', min, max)` | Log-uniform (the Jeffreys prior for a scale parameter); both bounds must be > 0 |
 | `('gaussian', mean, std)` | Unbounded Gaussian |
 | `('truncated_gaussian', mean, std, min, max)` | Gaussian truncated to `[min, max]` |
 | `('fixed', value)` | Fix parameter to `value` (removes it from the fit entirely) |
+| `('jeffreys', sigma_max, channels)` | `sigma_phi` of a `ThickComponent` only: conditional Jeffreys prior given `N` on `[0, sigma_max]` (see §3.3). `channels` is `'observation'` or the path of a λ² grid file |
 
 ### 3.2 Amplitude priors via `polar_conversion`
 
@@ -106,10 +107,11 @@ Rather than placing priors directly on the Cartesian amplitudes `(a, b)`, it is 
 
 ### 3.3 Recommended priors (the faraday_obs_fit.py defaults)
 
-These are taken directly from `faraday_obs_fit.py` and reflect the priors actually used to produce the published results. The `phi_rm` / `phi_peak` range `[phi_min, phi_max]` is derived automatically from the RMclean output for each epoch (default fallback `±160 rad/m²`).
+`faraday_obs_fit.py` and `faraday_example_simulate.py` build these from the Priors section of `source_config.py` (`P0_PRIOR`, `PSI_0_PRIOR`, `PEAKED_ANGLE_K`, `PEAKED_ANGLE_DEG`, `SIGMA_PHI_PRIOR`, `N_PRIOR`, `BETA_PRIOR`); the values below reflect the priors used to produce the published results. The `phi_rm` / `phi_peak` range `[phi_min, phi_max]` is derived automatically from the RMclean output for each epoch (default fallback `±160 rad/m²`).
 
 ```python
 import numpy as np
+from source_config import JEFFREYS_CHANNELS
 
 phi_min = -160.0   # rad/m² — set per-epoch from RMclean output in practice
 phi_max =  160.0
@@ -132,9 +134,8 @@ THICK_PRIOR = {
         'psi_0_bounds': (-np.pi/2, np.pi/2, 'peaked'),
     },
     'phi_peak':  ('uniform',     phi_min, phi_max),
-    'sigma_phi': ('log_uniform', 0.1,     50.0),    # rad/m²; upper bound ~ 2× RMTF FWHM
-    'N':         ('log_uniform', 2.0,     50.0),    # number of Faraday cells
-    'effective_width_mode': False,
+    'sigma_phi': ('jeffreys', 50.0, JEFFREYS_CHANNELS),   # rad/m²; upper bound ~ 2× RMTF FWHM
+    'N':         ('log_uniform', 2.0, 50.0),             # number of Faraday cells
 }
 
 POWERLAW_PRIOR = {
@@ -148,9 +149,19 @@ POWERLAW_PRIOR = {
 }
 ```
 
+Every entry is a spec tuple from §3.1, so any prior type can be set in `source_config.py`, e.g. `SIGMA_PHI_PRIOR = ('log_uniform', 3.0, 50.0)` or `N_PRIOR = ('fixed', 2.0)`. A `jeffreys` σ_φ prior needs a bounded or fixed `N_PRIOR`.
+
+**The σ_φ prior.** With the FDF normalised so that $\int |F(\phi)|\,d\phi = p_0$, a thick component's polarization is $P(\lambda^2) = p_0\,e^{2i(\psi_0 + \phi_\text{peak}\lambda^2)}\,g_N(\sigma_\phi\lambda^2)$, where $g_N$ is the transform of the unit-width super-Gaussian. The `jeffreys` prior is the conditional Jeffreys prior on $\sigma_\phi$ given $N$,
+
+$$\pi(\sigma_\phi \mid N) \propto \Big[\sum_i w_i\,\lambda_i^4\,g_N'(\sigma_\phi\lambda_i^2)^2\Big]^{1/2}, \qquad 0 \le \sigma_\phi \le \sigma_\text{max},$$
+
+normalised separately at each $N$, so the prior on $N$ is unchanged and $p_0$ cancels. It goes to zero linearly as $\sigma_\phi \to 0$, where the model depends only on $\sigma_\phi^2$ and a thick component is degenerate with a thin one, and it falls off where the component is depolarized across the whole band. For $N = 2$ it is $\propto \sigma_\phi\,[\sum_i w_i \lambda_i^8 e^{-4\sigma_\phi^2\lambda_i^4}]^{1/2}$, which peaks near $1/(2\lambda^2_\text{max})$, about 6 rad m$^{-2}$ over MeerKAT L-band. For slab-like (large $N$) components the tail falls only as $1/\sigma_\phi$, so $\sigma_\text{max}$ sets its normalisation. No lower bound is used.
+
+The channels $\lambda_i^2$ and weights $w_i$ are either a grid file shared by every epoch (`JEFFREYS_CHANNELS`, made by `build_lambda_sq_grid.py` as the union of the channels the fit flagging keeps, with uniform weights), which gives every epoch the same prior, or `'observation'`, each epoch's own channels weighted by $2/(\sigma_Q^2 + \sigma_U^2)$. The prior depends on the channel coverage only, not on the measured values. Each fit plots the prior used to `<epoch>_sigma_phi_prior.png`, overlaid with the same prior on the epoch's own channels, and saves its settings (including the grid file's SHA-256) in the results JSON under `sigma_phi_jeffreys`. `compare_models.py` refuses to compare models of one epoch whose thick components used different σ_φ priors.
+
 ### 3.4 ISM RM constraint
 
-For models containing a thin screen, the first `S` component is constrained to the expected Galactic ISM foreground RM using a truncated Gaussian. The values below are illustrative; in the pipeline they are set in `code/source_config.py` (`CONSTRAIN_ISM_RM`, `PHI_ISM`, `PHI_SYS`, `PHI_ISM_SIGMA`, `PHI_ISM_RANGE`), with `PHI_ISM` taken from the median written by `faraday_synthesis.py` to `rmsynth/target/target_ism_rm.txt`.
+For models containing a thin screen, the first `S` component is constrained to the expected Galactic ISM foreground RM using a truncated Gaussian. The values below are illustrative; in the pipeline they are set in `source_config.py` (`CONSTRAIN_ISM_RM`, `PHI_ISM`, `PHI_SYS`, `PHI_ISM_SIGMA`, `PHI_ISM_RANGE`), with `PHI_ISM` taken from the median written by `faraday_synthesis.py` to `rmsynth/target/target_ism_rm.txt`.
 
 ```python
 PHI_ISM   = -0.5   # Galactic ISM Faraday depth (rad/m²)
@@ -344,9 +355,8 @@ priors = {
             'psi_0_bounds': (-np.pi/2, np.pi/2, 'peaked'),
         },
         'phi_peak':  ('uniform',     phi_min, phi_max),
-        'sigma_phi': ('log_uniform', 0.1,     50.0),
-        'N':         ('log_uniform', 2.0,     50.0),
-        'effective_width_mode': False,
+        'sigma_phi': ('jeffreys', 50.0, 'observation'),
+        'N':         ('log_uniform', 2.0, 50.0),
     },
 }
 
@@ -400,7 +410,7 @@ For running every model type across every epoch (for full model comparison), see
 
 The pipeline includes a self-contained simulation script that generates a synthetic polarised dataset from a user-defined model, fits it, and produces the full suite of diagnostic plots. This is useful for validating the fitting machinery, testing prior sensitivity, and producing demonstration figures.
 
-The script is `code/faraday_example_simulate.py`. All configuration lives at the top of the file — you do not need to touch anything below the configuration block to run a simulation.
+The script is `scripts/faraday_example_simulate.py`. All configuration lives at the top of the file — you do not need to touch anything below the configuration block to run a simulation.
 
 ### 7.1 Defining the true model
 
@@ -444,14 +454,22 @@ USE_DATA_CHANNELS = True   # False = always use FREQ_RANGE / N_CHANNELS below
 
 If there are no QU text files (or `USE_DATA_CHANNELS = False`), it falls back to `FREQ_RANGE` / `N_CHANNELS`. These, and the other data generation parameters (SNR, spectral index), are set inside `run_test_scenario()` at the clearly marked `SECTION 2` block.
 
+To simulate a MeerKAT band combination instead (e.g. to compare observing set-ups), set `MEERKAT_BANDS`, which takes priority over both:
+
+```python
+MEERKAT_BANDS = ['L', 'S0']   # any of UHF, L, S0-S4; None = use the options above
+MEERKAT_N_CHAN = 1024         # equal channels per band
+```
+
+Channels that fall inside a band earlier in the list are dropped, so overlapping bands (UHF/L, S0–S4) are counted once. The noise per channel is the same everywhere (set by `SNR`), so combinations with more channels have more total S/N. Whenever the channels aren't your data's (MeerKAT bands or `FREQ_RANGE`), a `jeffreys` σ_φ prior is computed on the simulated channels rather than the `JEFFREYS_CHANNELS` grid file. Its `sigma_max` still comes from `SIGMA_PHI_PRIOR`; raise it for S-band combinations, which are sensitive to wider Faraday-thick components.
+
 ### 7.4 Running the script
 
 ```bash
-cd code/
-python faraday_example_simulate.py
+python3 scripts/faraday_example_simulate.py
 ```
 
-All outputs (synthetic data file, fit results, plots) are written to `../simulated/`.
+All outputs (synthetic data file, fit results, plots) are written to `simulated/`.
 
 ---
 
@@ -489,7 +507,7 @@ THICK_NPHI_FIT = (7252.291, -4.310, 55.407)  # (a, b, c): grid points (rounded t
 The defaults were calibrated for MeerKAT L-band (0.85–1.8 GHz) with $\sigma_\phi = 50$ and $\phi_\text{peak} = 500\ \text{rad/m}^2$. Wider components need a wider grid, and the integrand oscillates faster at larger Faraday depths and longer wavelengths, so for a different band or wider priors the default grid may be too coarse. Recalibrate with
 
 ```bash
-cd code && python3 calibrate_thick_grid.py
+python3 tools/calibrate_thick_grid.py
 ```
 
 For each $N$ it compares a sweep of grid sizes against a very fine reference integration, using the channels of your QU text files (MeerKAT L-band, with a warning, if there are none). The test component has $\sigma_\phi = 2 W_\text{max}$, twice the widest Gaussian Faraday-thick FWHM the band is sensitive to, $W_\text{max} \approx 0.67(\lambda_\text{min}^{-2} + \lambda_\text{max}^{-2})$ (Rudnick & Cotton 2023; $2 W_\text{max} \approx 59\ \text{rad/m}^2$ for MeerKAT L-band), and $\phi_\text{peak}$ = max(|`PHI_MIN`|, |`PHI_MAX`|). It keeps the cheapest grid with flux-weighted error $\sum|\Delta P| / \sum|P| < 10^{-6}$, fits the two power laws, checks the fitted grid, and prints the `THICK_NSIG_FIT` / `THICK_NPHI_FIT` lines to paste into `source_config.py`.

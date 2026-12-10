@@ -1,11 +1,11 @@
 #!/bin/bash
-# Re-run only the preferred model(s) for each epoch in ../files/$SOURCE_DIR/QU_text
+# Re-run only the preferred model(s) for each epoch in files/$SOURCE_DIR/QU_text
 # (e.g. the models chosen by compare_models.py)
 
 cd "$(dirname "$0")" || exit 1
 
-# SOURCE_DIR (subdirectory of ../files containing QU_text/) is set in source_config.py
-SOURCE_DIR=$(python3 -c "from source_config import SOURCE_DIR; print(SOURCE_DIR)") || exit 1
+# SOURCE_DIR (subdirectory of files/ containing QU_text/) is set in source_config.py
+SOURCE_DIR=$(cd .. && python3 -c "from source_config import SOURCE_DIR; print(SOURCE_DIR)") || exit 1
 
 # =============================================================================
 # SOURCE-SPECIFIC SETTINGS — review/change these when adapting to a new source
@@ -22,6 +22,6 @@ for DATA in ../files/"$SOURCE_DIR"/QU_text/*.txt; do
     STEM=$(basename "$DATA" .txt)
     for MODEL in ${BEST_MODELS[$STEM]:-$DEFAULT_MODELS}; do
         echo "Running model $MODEL for $STEM..."
-        python3 faraday_obs_fit.py "$MODEL" "$DATA"
+        python3 ../scripts/faraday_obs_fit.py "$MODEL" "$DATA"
     done
 done

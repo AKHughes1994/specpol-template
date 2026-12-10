@@ -13,13 +13,13 @@ from pathlib import Path
 
 # =============================================================================
 # CONFIGURATION
-# SOURCE_NAME (the output filename/header prefix) is set in code/source_config.py.
+# SOURCE_NAME (the output filename/header prefix) is set in source_config.py.
 # Paths are relative to this script, so it can be run from anywhere. Layout:
 #   files/<SOURCE_DIR>/polkat_json/   <- input polkat JSON files
 #   files/<SOURCE_DIR>/QU_text/       <- output text files
 # =============================================================================
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent.parent / 'code'))
+sys.path.insert(0, str(HERE.parent.parent))
 from source_config import SOURCE_NAME
 
 INPUT_DIR  = HERE / 'polkat_json'
@@ -46,7 +46,7 @@ def mfs_header(mfs_component):
 def main():
 
     if not SOURCE_NAME:
-        sys.exit("Please set SOURCE_NAME in code/source_config.py.")
+        sys.exit("Please set SOURCE_NAME in source_config.py.")
 
     Path(OUTPUT_DIR).mkdir(parents=True, exist_ok=True)
 

@@ -1,284 +1,242 @@
-# faraday_data.py
 """
-Data loading, handling, and I/O for Faraday rotation analysis.
+faraday_data: Loading, flagging and Stokes I fitting of the polarization data.
 
-This module provides:
-- PolarizationData container
-- Multiple data loading modes (physical/fractional)
-- Stokes I fitting (power-law, polynomial)
-- Data validation and error propagation
-- Data saving utilities
+PolarizationData holds one epoch's λ², Q, U (and I) with errors. DataLoader
+reads QU text files in physical or fractional units, flags bad channels
+(FlaggingConfig) and fits Stokes I (IFitter: power law or polynomial in λ²),
+giving the fractional q, u that the fits use. Also data validation and saving.
 """
+
+from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
-from dataclasses import dataclass
-from typing import Optional, Tuple, Literal, Union, List, Dict
-from pathlib import Path
-from scipy.optimize import curve_fit
 from scipy import stats
+from scipy.optimize import curve_fit
+
 from faraday_utils import C_LIGHT
+
+try:
+    import tomllib
+except ImportError:
+    try:
+        import tomli as tomllib
+    except ImportError:
+        raise ImportError("Python ≥3.11 required for tomllib, or install tomli: pip install tomli")
+
+
+# =============================================================================
+# DATA CONTAINERS
+# =============================================================================
 
 @dataclass
 class FlaggingConfig:
     """
-    Configuration for channel flagging during data loading.
+    Channel flagging applied while loading the data.
 
-    Flagging is applied in this order:
-    0. Flag non-finite / invalid values (deterministic)
-    1. Flag gross outliers in all Stokes I/Q/U/V flux and errors (deterministic)
-    2. Clip extreme Stokes I values (deterministic)
-    3. Flag frequency ranges (deterministic)
-    4. Sigma-clip error outliers (statistical, iterative)
-    5. Spectral baseline clipping on specified Stokes (statistical, iterative)
-    6. Sigma-clip Stokes V outliers (significance-based, iterative)
+    Steps run in this order:
+    0. Non-finite / invalid values
+    1. Gross outliers in any Stokes I/Q/U/V value or error (single pass)
+    2. Extreme Stokes I values (clip_stokes_i)
+    3. Frequency ranges (freq_ranges)
+    4. Error outliers (sigma_clip_errors, iterative)
+    5. Spectral baseline outliers (sigma_clip_spectrum, iterative)
+    6. Significant Stokes V (sigma_clip_v, iterative)
 
-    Attributes
-    ----------
-    sigma_clip_extreme : float or None
-        Sigma threshold for single-pass gross outlier rejection applied to
-        every available Stokes flux density (I, Q, U, V) and every error
-        array (dI, dQ, dU, dV) independently.  Flags channels where
-        |value - median| > sigma_clip_extreme * MAD_sigma.
-        Intended to catch corrupt/RFI channels that would otherwise distort
-        the statistics of later iterative steps.
-        - 50.0 : Flag values more than 50 MAD-sigma from the median (default)
-        - None : Disable this step
-        Default: 50.0
-
-    clip_stokes_i : int, list of int, or None
-        Clip extreme Stokes I values. Examples:
-        - 2: Clip 2 highest I values
-        - -3: Clip 3 lowest I values
-        - [-1, 2]: Clip 1 lowest AND 2 highest
-        - None: No clipping (default)
-
-    freq_ranges : str, list of str, or None
-        Frequency ranges to flag in GHz. Examples:
-        - '1.7~1.8': Single range
-        - ['1.7~1.8', '0.5~0.63']: Multiple ranges
-        - None: No range flagging (default)
-
-    sigma_clip_errors : float or None
-        Sigma threshold for error outliers (iterative). Examples:
-        - 2.0: Flag errors > median + 2σ (linear) OR log-errors > median + 2σ (log)
-        - None: No error clipping (default)
-
-    sigma_clip_errors_space : str
-        Error clipping space: 'linear' or 'log' (also accepts 'logspace'/'ln').
-        - 'linear': clip on error values directly (original behaviour)
-        - 'log': clip on log(errors) (often better for lognormal-like errors)
-        Default: 'linear'
-
-    sigma_clip_spectrum : float or None
-        Sigma threshold for spectral baseline clipping (iterative).
-        Residuals are evaluated as (see spectrum_whiten_residuals):
-            z = (X - X_hat) / MAD_sigma(X - X_hat)          [whitened, default]
-            z = (X - X_hat) / sqrt(dX^2 + spectrum_jitter^2) [formal errors]
-        Examples:
-        - 5.0: Flag |z| > 5σ (two-sided, unless spectrum_clip_sided changes)
-        - None: No spectral baseline clipping (default)
-
-    spectrum_stokes : str, list of str, or None
-        Which Stokes parameter(s) to apply spectral baseline clipping to.
-        Examples:
-        - 'I': Only Stokes I
-        - ['I']: Only Stokes I (list form)
-        - ['Q', 'U']: Both Q and U
-        - ['i', 'q', 'u']: Case-insensitive
-        - 'QU': Fit a polynomial to sqrt(Q²+U²) (linear polarization amplitude).
-                Useful when high-RM wrapping makes per-parameter polynomial fitting
-                unreliable. Cannot be combined with 'Q' or 'U' individually.
-        - ['I', 'QU']: Clip I with polynomial baseline and sqrt(Q²+U²) amplitude
-        - None: Defaults to ['I']
-        Default: ['I']
-
-    spectrum_deg : int
-        Degree of the log-polynomial baseline used for spectral clipping:
-            log(X) = poly( log(nu) )
-        Typical: 2--4
-        Default: 3
-
-    spectrum_jitter : float
-        Absolute jitter floor (same units as Stokes parameter) added in quadrature
-        in the spectral residual denominator.
-        Default: 0.0
-
-    spectrum_clip_sided : str
-        Which side(s) to clip for spectral residuals:
-        - 'two'  : |z| > threshold
-        - 'low'  : z < -threshold (dips-only)
-        - 'high' : z > threshold (spikes-only)
-        Default: 'two'
-
-    spectrum_whiten_residuals : bool
-        If True (default), whiten the spectral residuals before clipping by
-        normalising them with the MAD-estimated scatter of the residuals rather
-        than the formal per-channel errors:
-            z = (X - X_hat) / MAD_sigma(X - X_hat)
-        This makes the sigma threshold directly interpretable as a Gaussian
-        significance regardless of how well-calibrated the formal errors are.
-        If False, the formal per-channel errors are used instead:
-            z = (X - X_hat) / sqrt(dX^2 + spectrum_jitter^2)
-        Default: True
-
-    sigma_clip_v : float, 'auto', or None
-        Sigma threshold for Stokes V significance clipping (iterative).
-        Tests: |(V - reference) / σ_V| > threshold
-        Examples:
-        - 3.0: Flag significance > 3σ (manual threshold)
-        - 'auto': Automatic threshold for 1 expected false positive
-        - None: No V clipping (default)
-
-    clip_v_against : str
-        Reference for V clipping: 'median' or 'zero'
-        Default: 'median'
-
-    max_iter : int
-        Maximum iterations for statistical clipping (errors, spectrum, and V)
-        Default: 10
-
-    verbose : bool
-        Print flagging statistics
-        Default: True
+    Args:
+        sigma_clip_extreme: Step 1: flag any value or error more than this many
+            MAD sigma from its median, before the iterative steps (catches
+            corrupt / RFI channels). None disables it. Default 50.
+        clip_stokes_i: Step 2: clip the highest (positive) or lowest (negative)
+            Stokes I values, e.g. 2 (2 highest), -3 (3 lowest), [-1, 2] (both).
+            None disables it.
+        freq_ranges: Step 3: frequency ranges to flag in GHz, e.g. '1.7~1.8' or
+            ['1.7~1.8', '0.5~0.63']. None disables it.
+        sigma_clip_errors: Step 4: flag errors (or log errors) more than this
+            many sigma above the median. None disables it.
+        sigma_clip_errors_space: Space for step 4: 'linear' (the errors) or
+            'log' (log errors, often better for lognormal-like errors; 'logspace'
+            and 'ln' also accepted).
+        sigma_clip_spectrum: Step 5: flag residuals from a smooth polynomial
+            baseline (in frequency) with |z| above this. None disables it.
+        spectrum_stokes: Stokes parameters for step 5, case-insensitive: e.g. 'I',
+            ['Q', 'U'], or 'QU' (the amplitude √(Q² + U²), for when high-RM
+            wrapping makes Q and U unfittable; can't be combined with 'Q' or 'U').
+            None -> ['I'].
+        spectrum_deg: Degree of the step-5 baseline, a weighted polynomial in
+            standardised frequency. Typically 2-4. Default 3.
+        spectrum_jitter: Floor added in quadrature to the Stokes I errors in
+            step 5 (same units as I), in the baseline weights and, with
+            spectrum_whiten_residuals=False, in the residual scale.
+        spectrum_clip_sided: Step-5 side: 'two' (|z| > threshold), 'low' (dips
+            only) or 'high' (spikes only).
+        spectrum_whiten_residuals: Step-5 residual scale. True:
+            z = (X - X̂) / MAD_sigma(X - X̂), so the threshold is a Gaussian
+            significance however well the errors are calibrated (the formal
+            errors are used if the MAD is zero). False:
+            z = (X - X̂) / √(dX² + spectrum_jitter²).
+        sigma_clip_v: Step 6: flag channels with |(V - reference) / σ_V| above
+            this, or 'auto' for one expected false positive. None disables it.
+        clip_v_against: Step-6 reference: 'median' or 'zero'.
+        max_iter: Maximum iterations of the iterative steps (4-6).
+        verbose: Print flagging statistics.
     """
-    sigma_clip_extreme: Optional[float] = 50.0
+    sigma_clip_extreme: float = 50.0
 
-    clip_stokes_i: Optional[Union[int, List[int]]] = None
-    freq_ranges: Optional[Union[str, List[str]]] = None
+    clip_stokes_i: int = None
+    freq_ranges: str = None
 
-    sigma_clip_errors: Optional[float] = None
+    sigma_clip_errors: float = None
     sigma_clip_errors_space: str = 'linear'
 
-    sigma_clip_spectrum: Optional[float] = None
-    spectrum_stokes: Optional[Union[str, List[str]]] = None
+    sigma_clip_spectrum: float = None
+    spectrum_stokes: str = None
     spectrum_deg: int = 3
     spectrum_jitter: float = 0.0
     spectrum_clip_sided: str = 'two'
     spectrum_whiten_residuals: bool = True
 
-    sigma_clip_v: Optional[Union[float, str]] = None
+    sigma_clip_v: float = None
     clip_v_against: str = 'median'
 
     max_iter: int = 10
     verbose: bool = True
 
 
+def load_flagging_config(data_file, config_file, max_iter=10, verbose=True):
+    """
+    FlaggingConfig for one epoch from flagging_config.toml.
+
+    The [default] block is updated with the first [[overrides]] block whose
+    'match' substrings appear in the data file stem. The step-5 Stokes I
+    jitter floor is jitter_frac times the median Stokes I of the file.
+
+    Args:
+        data_file: QU text file of the epoch
+        config_file: flagging_config.toml
+        max_iter: Maximum iterations of the iterative flagging steps
+        verbose: Print which settings were applied
+
+    Returns:
+        FlaggingConfig
+    """
+    data_file = Path(data_file)
+    with open(config_file, 'rb') as fh:
+        cfg = tomllib.load(fh)
+
+    params = dict(cfg['default'])
+    for override in cfg.get('overrides', []):
+        if any(m in data_file.stem for m in override['match']):
+            params.update({k: v for k, v in override.items() if k != 'match'})
+            if verbose:
+                print(f"Flagging: applied override (match={override['match']})")
+            break
+    else:
+        if verbose:
+            print("Flagging: using default configuration")
+
+    stokes_i_median = np.median(np.loadtxt(data_file)[:, 1])
+    spectrum_jitter = params['jitter_frac'] * stokes_i_median
+    if verbose:
+        print(f"Stokes I median: {stokes_i_median:.6f}")
+        print(f"Jitter fraction: {params['jitter_frac']} ({params['jitter_frac']*100:.1f}%)")
+        print(f"Calculated jitter: {spectrum_jitter:.6f}")
+
+    return FlaggingConfig(
+        sigma_clip_extreme=params['sigma_clip_extreme'],
+        freq_ranges=params['freq_ranges'],
+        clip_stokes_i=None,
+        max_iter=max_iter,
+        sigma_clip_errors=params['sigma_clip_errors'],
+        sigma_clip_errors_space='log',
+        sigma_clip_spectrum=params['sigma_clip_spectrum'],
+        spectrum_deg=params['spectrum_deg'],
+        spectrum_jitter=spectrum_jitter,
+        spectrum_clip_sided=params['spectrum_clip_sided'],
+        spectrum_stokes=params['spectrum_stokes'],
+        sigma_clip_v=params['sigma_clip_v'],
+        clip_v_against='median',
+        verbose=verbose,
+    )
+
+
 @dataclass
 class PolarizationData:
     """
-    Container for polarization observations or simulations.
-    
-    Attributes:
-        lambda_sq (np.ndarray): Wavelength squared in m². Shape: (n_chan,)
-        Q (np.ndarray): Stokes Q (fractional if I normalized). Shape: (n_chan,)
-        U (np.ndarray): Stokes U (fractional if I normalized). Shape: (n_chan,)
-        Q_err (np.ndarray): Uncertainty on Q. Shape: (n_chan,)
-        U_err (np.ndarray): Uncertainty on U. Shape: (n_chan,)
-        I (np.ndarray): Optional Stokes I (for physical units). Shape: (n_chan,)
-        I_err (np.ndarray): Optional uncertainty on I. Shape: (n_chan,)
+    One epoch of polarization data (observed or simulated).
+
+    Args:
+        lambda_sq: Wavelength squared (m²), shape (n_chan,)
+        Q: Stokes Q (fractional once divided by the I model), shape (n_chan,)
+        U: Stokes U (as Q), shape (n_chan,)
+        Q_err: Error on Q; None -> zeros
+        U_err: Error on U; None -> zeros
+        I: Stokes I (physical units), optional
+        I_err: Error on I; None -> zeros if I is given
     """
     lambda_sq: np.ndarray
     Q: np.ndarray
     U: np.ndarray
-    Q_err: Optional[np.ndarray] = None
-    U_err: Optional[np.ndarray] = None
-    I: Optional[np.ndarray] = None
-    I_err: Optional[np.ndarray] = None
-    
+    Q_err: np.ndarray = None
+    U_err: np.ndarray = None
+    I: np.ndarray = None
+    I_err: np.ndarray = None
+
     def __post_init__(self):
-        """Validate shapes and set default errors."""
+        """Check the array lengths match and fill in missing errors with zeros."""
         n = len(self.lambda_sq)
         assert self.Q.shape == (n,), "Q must have same length as lambda_sq"
         assert self.U.shape == (n,), "U must have same length as lambda_sq"
-        
+
         if self.Q_err is None:
             self.Q_err = np.zeros(n)
         if self.U_err is None:
             self.U_err = np.zeros(n)
-        
+
         if self.I is not None:
             assert self.I.shape == (n,), "I must have same length as lambda_sq"
             if self.I_err is None:
                 self.I_err = np.zeros(n)
-    
+
     @property
-    def q(self) -> np.ndarray:
-        """Fractional Stokes q (assuming I=1 normalization or Q already fractional)."""
+    def q(self):
+        """Fractional Stokes q (Q, when Q is already fractional)."""
         return self.Q
-    
+
     @property
-    def u(self) -> np.ndarray:
-        """Fractional Stokes u (assuming I=1 normalization or U already fractional)."""
+    def u(self):
+        """Fractional Stokes u (U, when U is already fractional)."""
         return self.U
-    
+
     @property
-    def p(self) -> np.ndarray:
-        """Fractional polarization p = sqrt(q^2 + u^2)."""
+    def p(self):
+        """Fractional polarization p = √(q² + u²)."""
         return np.sqrt(self.Q**2 + self.U**2)
-    
+
     @property
-    def psi(self) -> np.ndarray:
-        """Polarization angle in radians, psi = 0.5 * arctan2(u, q)."""
+    def psi(self):
+        """Polarization angle ψ = ½ arctan2(u, q) (rad)."""
         return 0.5 * np.arctan2(self.U, self.Q)
 
 
-def power_law(lambda_sq: np.ndarray, I0: float, lambda_sq_0: float, alpha: float) -> np.ndarray:
-    """
-    Power-law model for Stokes I as function of λ².
-    
-    I(λ²) = I₀ (λ²/λ²₀)^α
-    
-    This corresponds to spectral index in frequency space:
-    I(ν) ∝ ν^β where β = -2α
-    
-    Args:
-        lambda_sq: Wavelength squared in m²
-        I0: Normalization at λ²₀
-        lambda_sq_0: Reference wavelength squared in m²
-        alpha: Power-law index
-        
-    Returns:
-        Stokes I values
-    """
-    return I0 * (lambda_sq / lambda_sq_0)**alpha
-
-
-def polynomial(lambda_sq: np.ndarray, *coeffs) -> np.ndarray:
-    """
-    Polynomial model for Stokes I as function of λ².
-    
-    I(λ²) = c₀ + c₁λ² + c₂(λ²)² + ... + cₙ(λ²)ⁿ
-    
-    Args:
-        lambda_sq: Wavelength squared in m²
-        *coeffs: Polynomial coefficients [c₀, c₁, c₂, ..., cₙ]
-        
-    Returns:
-        Stokes I values
-    """
-    return np.polyval(coeffs[::-1], lambda_sq)
-
+# =============================================================================
+# STOKES I FITTING
+# =============================================================================
 
 class IFitter:
     """
-    Fit Stokes I spectrum with smooth function.
-    
-    Supports power-law and polynomial models with weighted fitting.
-    """
-    
-    def __init__(self, model: Literal['power-law', 'polynomial'] = 'power-law',
-                 poly_degree: int = 3,
-                 central_freq: Optional[float] = None):
-        """
-        Initialize I fitter.
+    Weighted fit of a smooth Stokes I spectrum (power law or polynomial in λ²).
 
-        Args:
-            model: 'power-law' or 'polynomial'
-            poly_degree: Degree of polynomial (if model='polynomial')
-            central_freq: Reference frequency in GHz for power-law normalization.
-                         If None, λ²₀ is fixed at the median of the data (default).
-                         If a float, λ²₀ = (c / central_freq_Hz)² is used instead.
-        """
+    The power law is I(λ²) = I₀ (λ²/λ²₀)^α, i.e. I(ν) ∝ ν^(-2α).
+
+    Args:
+        model: 'power-law' or 'polynomial'
+        poly_degree: Polynomial degree (model='polynomial')
+        central_freq: Reference frequency (GHz) of the power law, λ²₀ =
+            (c / central_freq)²; None -> λ²₀ = median λ² of the data
+    """
+
+    def __init__(self, model='power-law', poly_degree=3, central_freq=None):
         self.model = model
         self.poly_degree = poly_degree
         self.central_freq = central_freq
@@ -286,54 +244,50 @@ class IFitter:
         self.fit_cov = None
         self.I_fit = None
         self.I_fit_err = None
-        self.lambda_sq = None  # Store for plotting
-        
-    def fit(self, lambda_sq: np.ndarray, I: np.ndarray, I_err: np.ndarray,
-            compute_err: bool = True, alpha_guess: Optional[float] = None) -> Tuple[np.ndarray, np.ndarray]:
-        """time domain
-        Fit Stokes I and return fitted values with uncertainties.
-        
-        Args:
-            lambda_sq: Wavelength squared in m²
-            I: Stokes I data
-            I_err: Uncertainties on I
-            compute_err: If True, compute I_fit uncertainties (default: True)
-            alpha_guess: Initial guess for spectral index α (power-law only)
-                        If None, computed from log-log fit at band edges
-                        Ignored for polynomial model
-            
-        Returns:
-            Tuple of (I_fit, I_fit_err)
-            If compute_err=False, I_fit_err is all zeros
+        self.lambda_sq = None  # kept for plotting
+
+    def fit(self, lambda_sq, I, I_err, compute_err=True, alpha_guess=None):
         """
-        # Weights for fitting (inverse variance)
-        weights = 1.0 / I_err**2
-        
+        Fit Stokes I.
+
+        Args:
+            lambda_sq: Wavelength squared (m²)
+            I: Stokes I
+            I_err: Error on I
+            compute_err: Also compute the error on the fitted I
+            alpha_guess: Starting power-law index (power law only); None -> from
+                a log-log fit to the band edges
+
+        Returns:
+            (I_fit, I_fit_err); I_fit_err is all zeros if compute_err is False
+        """
+        weights = 1.0 / I_err**2   # inverse variance
+
         # =====================================================================
-        # STEP 1: Fit model and get parameters + covariance
+        # STEP 1: Fit the model (parameters + covariance)
         # =====================================================================
         if self.model == 'power-law':
-            # Fix reference wavelength at central_freq (if set) or data median
+            # Reference λ²₀ at central_freq if set, else the data median
             if self.central_freq is not None:
                 lambda_sq_0 = (C_LIGHT / (self.central_freq * 1e9))**2
             else:
                 lambda_sq_0 = np.median(lambda_sq)
-            
-            # Initial guess for I0
+
+            # Starting I0
             I0_guess = np.median(I)
-            
-            # Smart alpha guess from log-log fit at band edges (if not provided)
+
+            # Starting alpha from a log-log fit to the band edges, unless given
             if alpha_guess is None:
-                # Use top and bottom 20% of wavelength range (band edges)
+                # Top and bottom 20% of the λ² range
                 n = len(lambda_sq)
                 edge_fraction = 0.2
                 n_edge = max(3, int(n * edge_fraction))  # At least 3 points
-                
+
                 # Bottom and top edges
                 bottom_idx = np.arange(min(n_edge, n // 2))
                 top_idx = np.arange(max(n // 2, n - n_edge), n)
                 edge_idx = np.concatenate([bottom_idx, top_idx])
-                
+
                 # Fit line in log-log space: ln(I) = const + α · ln(λ²)
                 # Avoid log(0) or log(negative)
                 valid_mask = (lambda_sq[edge_idx] > 0) & (I[edge_idx] > 0)
@@ -343,48 +297,46 @@ class IFitter:
                     # Weight by SNR
                     snr = I[edge_idx][valid_mask] / I_err[edge_idx][valid_mask]
                     snr_weight = np.clip(snr, 0.1, 100)  # Avoid extreme weights
-                    
+
                     # Fit: slope is α
                     try:
                         poly_coeffs = np.polyfit(ln_lsq, ln_I, deg=1, w=snr_weight)
                         alpha_auto = poly_coeffs[0]
                     except:
-                        # Fallback if polyfit fails
-                        alpha_auto = -0.7  # Typical radio spectral index in λ² space
+                        alpha_auto = -0.7   # default start if the edge fit fails
                 else:
-                    alpha_auto = -0.7  # Fallback
-                
+                    alpha_auto = -0.7       # default start (too few edge channels)
+
                 alpha_init = alpha_auto
             else:
                 alpha_init = alpha_guess
-            
-            # 2-parameter fit: [I0, alpha] (lsq0 is fixed)
+
+            # Fit [I0, alpha] with λ²₀ fixed
             p0 = [I0_guess, alpha_init]
-            
-            # Define 2-parameter power-law with fixed reference
+
+            # 2-parameter power law with the reference λ²₀ fixed
             def power_law_2param(lsq, I0, alpha):
                 return I0 * (lsq / lambda_sq_0)**alpha
-            
-            # Fit power-law with bounds
+
+            # Fit the power law within bounds
             bounds = ([0, -5], [np.inf, 5])
             try:
                 self.fit_params, self.fit_cov = curve_fit(
-                    power_law_2param, lambda_sq, I, p0=p0, sigma=I_err, 
+                    power_law_2param, lambda_sq, I, p0=p0, sigma=I_err,
                     absolute_sigma=False, bounds=bounds
                 )
             except RuntimeError:
                 print("Warning: Power-law fit failed. Using polynomial instead.")
                 self.model = 'polynomial'
                 return self.fit(lambda_sq, I, I_err, compute_err=compute_err)
-            
-            # Store reference wavelength for later use
+
+            # Store the reference λ²₀ for later use
             self.lambda_sq_0 = lambda_sq_0
-            
-            # Compute fitted I
+
+            # Fitted I
             I_fit = power_law_2param(lambda_sq, *self.fit_params)
-            
-        else:  # polynomial
-            # Fit polynomial with optional covariance matrix
+
+        else:  # polynomial (with covariance if errors are wanted)
             if compute_err:
                 self.fit_params, self.fit_cov = np.polyfit(
                     lambda_sq, I, self.poly_degree, w=np.sqrt(weights), cov=True
@@ -392,50 +344,49 @@ class IFitter:
             else:
                 self.fit_params = np.polyfit(lambda_sq, I, self.poly_degree, w=np.sqrt(weights))
                 self.fit_cov = None
-            
+
             I_fit = np.polyval(self.fit_params, lambda_sq)
-        
+
         # =====================================================================
-        # STEP 2: Unified error propagation via Jacobian
+        # STEP 2: Error on the fitted I, Var(I) = J Cov J^T
         # =====================================================================
         if compute_err and self.fit_cov is not None:
-            # Compute model-specific Jacobian
+            # Model-specific Jacobian
             if self.model == 'power-law':
-                # Jacobian of power_law w.r.t. [I0, alpha]
+                # Jacobian w.r.t. [I0, alpha]
                 I0, alpha = self.fit_params
                 ratio = lambda_sq / self.lambda_sq_0
-                
+
                 dI_dI0 = ratio**alpha
                 dI_dalpha = I0 * ratio**alpha * np.log(ratio)
-                
+
                 jac = np.column_stack([dI_dI0, dI_dalpha])
-                
+
             else:  # polynomial
-                # Jacobian of polynomial w.r.t. [cₙ, cₙ₋₁, ..., c₁, c₀]
-                # ∂I/∂cᵢ = (λ²)ⁱ (in descending order for np.polyval convention)
+                # Jacobian w.r.t. [cₙ, ..., c₀] (np.polyval order): ∂I/∂cᵢ = (λ²)ⁱ
                 jac_list = []
                 for coeff_idx in range(self.poly_degree, -1, -1):
                     jac_list.append(lambda_sq**coeff_idx)
-                
+
                 jac = np.column_stack(jac_list)
-            
-            # Universal error propagation: Var(I) = J · Cov(θ) · J^T
+
+            # Error propagation: Var(I) = J Cov J^T
             I_fit_var = np.sum(jac @ self.fit_cov * jac, axis=1)
             I_fit_err = np.sqrt(np.abs(I_fit_var))
         else:
             I_fit_err = np.zeros_like(I_fit)
-        
-        # Store fit results for later access (e.g., plotting)
+
+        # Kept for later use (e.g. plotting)
         self.lambda_sq = np.asarray(lambda_sq)
         self.I_fit = I_fit
         self.I_fit_err = I_fit_err
-        
+
         return I_fit, I_fit_err
-    
+
     def __repr__(self):
         if self.fit_params is None:
             return f"IFitter(model='{self.model}', not fitted)"
-        
+
         if self.model == 'power-law':
             I0, alpha = self.fit_params
             return f"IFitter(power-law: I₀={I0:.3e}, λ²₀={self.lambda_sq_0:.4f} (fixed), α_λ²={alpha:.3f}, α_ν={-2*alpha:.3f})"
@@ -444,24 +395,18 @@ class IFitter:
 
 
 # =============================================================================
-# Channel Flagging Functions
+# CHANNEL FLAGGING
 # =============================================================================
 
-def _mad_sigma(x: np.ndarray) -> float:
+def _mad_sigma(x):
     """
-    Compute robust sigma estimate using Median Absolute Deviation (MAD).
+    Robust standard deviation from the median absolute deviation, 1.4826 MAD.
 
-    MAD is resistant to outliers unlike standard deviation.
+    Args:
+        x: Values (non-finite ones are ignored)
 
-    Parameters
-    ----------
-    x : np.ndarray
-        Input array
-
-    Returns
-    -------
-    float
-        Robust sigma estimate (1.4826 * MAD)
+    Returns:
+        Robust sigma (0 if there are no finite values)
     """
     x = np.asarray(x)
     x = x[np.isfinite(x)]
@@ -469,48 +414,25 @@ def _mad_sigma(x: np.ndarray) -> float:
         return 0.0
     med = np.median(x)
     mad = np.median(np.abs(x - med))
-    return 1.4826 * mad  # Convert MAD to sigma for normal distribution
+    return 1.4826 * mad  # MAD -> sigma for a normal distribution
 
 
-
-
-
-def flag_channels(data_dict: Dict, config: 'FlaggingConfig') -> Dict:
+def flag_channels(data_dict, config: FlaggingConfig):
     """
-    Flag bad channels using sequential statistical criteria.
+    Flag bad channels, running the FlaggingConfig steps in order.
 
-    Flagging order:
-    0. Flag non-finite / invalid values (deterministic)
-    1. Flag gross outliers in all Stokes I/Q/U/V flux and errors (deterministic)
-    2. Clip extreme Stokes I values (deterministic)
-    3. Flag frequency ranges (deterministic)
-    4. Sigma-clip error outliers (statistical, iterative)
-    5. Spectral baseline clipping on specified Stokes (statistical, iterative)
-    6. Sigma-clip Stokes V outliers (significance-based, iterative)
+    See FlaggingConfig for the steps and their options.
 
-    See FlaggingConfig for detailed parameter documentation.
+    Args:
+        data_dict: Channel arrays 'freq', 'I', 'Q', 'U', 'dI', 'dQ', 'dU'
+            (and optionally 'V', 'dV')
+        config: FlaggingConfig
 
-    Parameters
-    ----------
-    data_dict : dict
-        Must contain: 'freq', 'I', 'Q', 'U', 'dI', 'dQ', 'dU'
-        Optional: 'V', 'dV'
-    config : FlaggingConfig
-        Flagging configuration (see FlaggingConfig docstring for all options)
-
-    Returns
-    -------
-    flagging_info : dict
-        {
-            'mask': bool array (True = flagged),
-            'kept_indices': int array (indices of kept channels),
-            'flag_counts': dict (flagging statistics per criterion),
-            'raw_data': dict (copy of input data),
-            'n_total': int,
-            'n_flagged': int,
-            'n_kept': int,
-            'flagged_regions': list or None (explicit frequency regions for plot highlighting)
-        }
+    Returns:
+        Dict with 'mask' (True = flagged), 'kept_indices', 'flag_counts'
+        (statistics per step), 'raw_data' (copy of the input), 'n_total',
+        'n_flagged', 'n_kept', 'flagged_regions' (freq_ranges to highlight on
+        plots, or None) and 'spectral_fit' (the step-5 baselines, or None)
     """
     # Validate input
     required_keys = ['freq', 'I', 'Q', 'U', 'dI', 'dQ', 'dU']
@@ -748,7 +670,7 @@ def flag_channels(data_dict: Dict, config: 'FlaggingConfig') -> Dict:
                         err_flags = np.log(errs) > (med_log + config.sigma_clip_errors * sigma_log)
 
                 else:
-                    # Linear-space clipping (original behaviour)
+                    # Linear-space clipping (default)
                     med_err = np.median(errs[finite])
                     sigma_err_est = _mad_sigma(errs[finite])
 
@@ -802,7 +724,7 @@ def flag_channels(data_dict: Dict, config: 'FlaggingConfig') -> Dict:
         spectrum_deg = int(getattr(config, 'spectrum_deg', 3))
         spectrum_jitter = float(getattr(config, 'spectrum_jitter', 0.0))
         spectrum_clip_sided = str(getattr(config, 'spectrum_clip_sided', 'two')).lower()
-        
+
         # Parse which Stokes parameters to clip (case-insensitive)
         spectrum_stokes = getattr(config, 'spectrum_stokes', None)
         if spectrum_stokes is None:
@@ -1076,24 +998,24 @@ def flag_channels(data_dict: Dict, config: 'FlaggingConfig') -> Dict:
     flagged_regions = None
     if config.freq_ranges is not None:
         flagged_regions = []
-        
+
         # Handle single string or list of strings
         if isinstance(config.freq_ranges, str):
             ranges_list = [config.freq_ranges]
         else:
             ranges_list = list(config.freq_ranges)
-        
+
         for freq_range in ranges_list:
             if '~' in freq_range:
                 try:
                     freq_min_str, freq_max_str = freq_range.split('~')
                     freq_min_ghz = float(freq_min_str.strip())
                     freq_max_ghz = float(freq_max_str.strip())
-                    
+
                     # Convert to Hz for plot_flagging_diagnostic
                     freq_min_hz = freq_min_ghz * 1e9
                     freq_max_hz = freq_max_ghz * 1e9
-                    
+
                     flagged_regions.append({
                         'freq_range': (freq_min_hz, freq_max_hz),
                         'reason': f'RFI band {freq_min_ghz}-{freq_max_ghz} GHz'
@@ -1106,7 +1028,7 @@ def flag_channels(data_dict: Dict, config: 'FlaggingConfig') -> Dict:
     spectral_fit = None
     if 'Spectral baseline clipping' in flag_counts:
         spectral_fit = flag_counts['Spectral baseline clipping'].get('fit', None)
-    
+
     flagging_info = {
         'mask': mask,
         'kept_indices': kept_indices,
@@ -1122,68 +1044,62 @@ def flag_channels(data_dict: Dict, config: 'FlaggingConfig') -> Dict:
     return flagging_info
 
 
+# =============================================================================
+# LOADING
+# =============================================================================
+
 class DataLoader:
     """
-    Load and prepare polarization data for fitting.
-    
-    Supports three loading modes:
-    A) Physical units → fit I → fractional
-    B) Physical units → direct fractional (I provided)
-    C) Already fractional (I=1 assumed)
+    Load polarization data and prepare it for fitting.
+
+    Three modes:
+    - load_physical_with_fit: physical units, fit Stokes I, divide by the fit
+    - load_physical_direct: physical units, divide by the measured I per channel (no fit)
+    - load_fractional: already fractional (I = 1)
     """
-    
+
     @staticmethod
-    def load_physical_with_fit(
-        data_source,
-        I_model: Literal['power-law', 'polynomial'] = 'power-law',
-        poly_degree: int = 3,
-        central_freq: Optional[float] = None,
-        columns: Optional[Tuple[int, ...]] = None,
-        flagging: Optional[FlaggingConfig] = None,
-        load_stokes_v: bool = False
-    ) -> Union[Tuple[PolarizationData, IFitter], 
-               Tuple[PolarizationData, IFitter, Dict]]:
+    def load_physical_with_fit(data_source, I_model='power-law', poly_degree=3, central_freq=None,
+                               columns=None, flagging: FlaggingConfig = None, load_stokes_v=False):
         """
-        Load data in physical units and fit Stokes I with optional flagging.
-        
-        Mode A: Load I,Q,U,dI,dQ,dU → (optionally flag) → fit I(λ²) → compute fractional q,u
-        
+        Load data in physical units, flag it, fit Stokes I and divide by the fit.
+
+        q = Q / I_fit with σ_q = σ_Q / I_fit (and likewise u). The error on the
+        I model isn't added per channel: it comes from a few fit parameters, so
+        it's one error shared by all channels (an overall scale / tilt of q and
+        u), not independent channel noise.
+
         Args:
-            data_source: Either:
-                - str/Path: Path to data file to load
-                - tuple: Direct data as (freq_hz, I, Q, U, dI, dQ, dU) or
-                         (lambda_sq, I, Q, U, dI, dQ, dU) - auto-detected
+            data_source: A QU text file, or a tuple of arrays (x, I, Q, U, dI,
+                dQ, dU) or (x, I, Q, U, V, dI, dQ, dU, dV), where x is frequency
+                (Hz) or λ² (m²), detected automatically
             I_model: 'power-law' or 'polynomial'
-            poly_degree: Polynomial degree (if using polynomial)
-            columns: Optional tuple of column indices (only used if loading from file)
-                    Default: (0, 1, 2, 3, 4, 5, 6) for I,Q,U,dI,dQ,dU
-                    With V: (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) for I,Q,U,V,dI,dQ,dU,dV
-            flagging: Optional FlaggingConfig for channel flagging
-            load_stokes_v: If True, load Stokes V from file (column 4 if V present)
-                    
+            poly_degree: Polynomial degree (I_model='polynomial')
+            central_freq: Reference frequency (GHz) of the I power law (see IFitter)
+            columns: File column indices; default freq, I, Q, U, dI, dQ, dU
+                (0-6), or freq, I, Q, U, V, dI, dQ, dU, dV with load_stokes_v
+            flagging: FlaggingConfig; None -> no flagging
+            load_stokes_v: Also read Stokes V (used by the V flagging step)
+
         Returns:
-            Without flagging: (PolarizationData, IFitter)
-            With flagging: (PolarizationData, IFitter, flagging_info)
-            
-            - PolarizationData contains fractional q,u with propagated errors
-            - IFitter object with fit parameters
-            - flagging_info (if flagging applied): dict with mask, raw_data, etc.
+            (PolarizationData, IFitter), plus flagging_info (see flag_channels)
+            when flagging is used. The PolarizationData holds fractional q, u
+            and the measured I.
         """
-        # Determine if data_source is file or direct data
+        # Load from a file, or take the arrays directly
         if isinstance(data_source, (str, Path)):
-            # Load from file
             if columns is None:
                 if load_stokes_v:
                     columns = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)  # freq, I, Q, U, V, dI, dQ, dU, dV
                 else:
                     columns = (0, 1, 2, 3, 4, 5, 6)  # freq, I, Q, U, dI, dQ, dU
-            
+
             data = np.loadtxt(data_source)
             freq_or_lambda = data[:, columns[0]]
             I = data[:, columns[1]]
             Q = data[:, columns[2]]
             U = data[:, columns[3]]
-            
+
             if load_stokes_v and len(columns) >= 9:
                 V = data[:, columns[4]]
                 dI = data[:, columns[5]]
@@ -1196,9 +1112,8 @@ class DataLoader:
                 dI = data[:, columns[4]]
                 dQ = data[:, columns[5]]
                 dU = data[:, columns[6]]
-                
+
         elif isinstance(data_source, tuple):
-            # Direct data arrays
             if len(data_source) == 7:
                 freq_or_lambda, I, Q, U, dI, dQ, dU = data_source
                 V = None
@@ -1209,24 +1124,23 @@ class DataLoader:
                 raise ValueError("Direct data must be tuple of 7 or 9 arrays")
         else:
             raise TypeError("data_source must be filename (str/Path) or tuple of arrays")
-        
-        # Auto-detect if freq_or_lambda is frequency (Hz) or lambda_sq (m²)
-        # Typical ranges: freq ~1e8-1e10 Hz, lambda_sq ~0.01-0.1 m²
+
+        # First column: frequency (Hz, ~1e8-1e10) or λ² (m², ~0.01-0.1)
         if np.median(freq_or_lambda) > 1e6:
-            # Looks like frequency in Hz
+            # Frequency in Hz
             freq_hz = freq_or_lambda
             lambda_sq = (C_LIGHT / freq_or_lambda)**2
         else:
-            # Already lambda_sq in m²
+            # Already λ² in m²
             lambda_sq = freq_or_lambda
             freq_hz = C_LIGHT / np.sqrt(lambda_sq)
-        
+
         # =================================================================
-        # Apply flagging if requested
+        # Flagging (optional)
         # =================================================================
         flagging_info = None
         if flagging is not None:
-            # Build data dict for flagging
+            # Data dict for flagging
             data_dict = {
                 'freq': freq_hz,
                 'I': I,
@@ -1236,16 +1150,16 @@ class DataLoader:
                 'dQ': dQ,
                 'dU': dU
             }
-            
+
             if V is not None:
                 data_dict['V'] = V
                 if dV is not None:
                     data_dict['dV'] = dV
-            
-            # Apply flagging
+
+            # Apply the flagging
             flagging_info = flag_channels(data_dict, flagging)
-            
-            # Extract kept channels
+
+            # Keep the unflagged channels
             kept_idx = flagging_info['kept_indices']
             freq_hz = freq_hz[kept_idx]
             lambda_sq = lambda_sq[kept_idx]
@@ -1255,28 +1169,25 @@ class DataLoader:
             dI = dI[kept_idx]
             dQ = dQ[kept_idx]
             dU = dU[kept_idx]
-            
+
             if V is not None:
                 V = V[kept_idx]
                 if dV is not None:
                     dV = dV[kept_idx]
-        
-        # Fit Stokes I (on flagged data if flagging applied)
+
+        # Fit Stokes I to the kept channels
         fitter = IFitter(model=I_model, poly_degree=poly_degree, central_freq=central_freq)
         I_fit, I_fit_err = fitter.fit(lambda_sq, I, dI)
-        
-        # Convert to fractional with full error propagation
+
+        # Convert to fractional
         q = Q / I_fit
         u = U / I_fit
-        
-        # Errors: σ_q = σ_Q / I_fit. The uncertainty of the fitted I model is not
-        # added per channel: it comes from a few fit parameters, so it is one error
-        # shared by all channels (an overall scale/tilt of q and u), not independent
-        # channel noise. Adding it in quadrature per channel mis-weighted bright
-        # channels while averaging the shared systematic down by sqrt(N).
+
+        # σ_q = σ_Q / I_fit: the I-model error is shared by all channels, so adding it
+        # in quadrature per channel would mis-weight bright channels (see docstring)
         dq = dQ / I_fit
         du = dU / I_fit
-        
+
         pol_data = PolarizationData(
             lambda_sq=lambda_sq,
             Q=q,
@@ -1286,8 +1197,8 @@ class DataLoader:
             I=I,
             I_err=dI
         )
-        
-        # Print summary
+
+        # Print a summary
         if isinstance(data_source, (str, Path)):
             print(f"\nLoaded data from {data_source}")
         else:
@@ -1296,49 +1207,43 @@ class DataLoader:
         print(f"  I model: {fitter}")
         print(f"  Channels: {len(lambda_sq)}")
         print(f"  λ² range: [{lambda_sq.min():.6f}, {lambda_sq.max():.6f}] m²")
-        
+
         if flagging_info is not None:
             return pol_data, fitter, flagging_info
         else:
             return pol_data, fitter
-    
+
     @staticmethod
-    def load_physical_direct(
-        filename: str,
-        columns: Optional[Tuple[int, ...]] = None,
-        flagging: Optional[FlaggingConfig] = None,
-        load_stokes_v: bool = False
-    ) -> Union[PolarizationData, Tuple[PolarizationData, Dict]]:
+    def load_physical_direct(filename, columns=None, flagging: FlaggingConfig = None, load_stokes_v=False):
         """
-        Load data in physical units and compute fractional directly with optional flagging.
-        
-        Mode B: Load I,Q,U,dI,dQ,dU → (optionally flag) → compute q=Q/I, u=U/I directly
-        
+        Load data in physical units, flag it and divide by the measured Stokes I (no I fit).
+
+        q = Q / I per channel, with σ_q² = (σ_Q / I)² + (Q σ_I / I²)² (likewise u).
+
         Args:
-            filename: Path to data file
-            columns: Optional tuple of column indices
-                    Default: (0, 1, 2, 3, 4, 5, 6) for I,Q,U,dI,dQ,dU
-                    With V: (0, 1, 2, 3, 4, 5, 6, 7, 8, 9) for I,Q,U,V,dI,dQ,dU,dV
-            flagging: Optional FlaggingConfig for channel flagging
-            load_stokes_v: If True, load Stokes V from file
-                    
+            filename: QU text file
+            columns: File column indices; default freq, I, Q, U, dI, dQ, dU
+                (0-6), or freq, I, Q, U, V, dI, dQ, dU, dV with load_stokes_v
+            flagging: FlaggingConfig; None -> no flagging
+            load_stokes_v: Also read Stokes V (used by the V flagging step)
+
         Returns:
-            Without flagging: PolarizationData
-            With flagging: (PolarizationData, flagging_info)
+            PolarizationData, or (PolarizationData, flagging_info) when
+            flagging is used
         """
         if columns is None:
             if load_stokes_v:
                 columns = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)  # freq, I, Q, U, V, dI, dQ, dU, dV
             else:
                 columns = (0, 1, 2, 3, 4, 5, 6)  # freq, I, Q, U, dI, dQ, dU
-        
-        # Load data
+
+        # Load the data
         data = np.loadtxt(filename)
         freq_hz = data[:, columns[0]]
         I = data[:, columns[1]]
         Q = data[:, columns[2]]
         U = data[:, columns[3]]
-        
+
         if load_stokes_v and len(columns) >= 9:
             V = data[:, columns[4]]
             dI = data[:, columns[5]]
@@ -1351,16 +1256,16 @@ class DataLoader:
             dI = data[:, columns[4]]
             dQ = data[:, columns[5]]
             dU = data[:, columns[6]]
-        
-        # Convert frequency to lambda_sq
+
+        # Frequency -> λ²
         lambda_sq = (C_LIGHT / freq_hz)**2
 
         # =================================================================
-        # Apply flagging if requested
+        # Flagging (optional)
         # =================================================================
         flagging_info = None
         if flagging is not None:
-            # Build data dict for flagging
+            # Data dict for flagging
             data_dict = {
                 'freq': freq_hz,
                 'I': I,
@@ -1370,16 +1275,16 @@ class DataLoader:
                 'dQ': dQ,
                 'dU': dU
             }
-            
+
             if V is not None:
                 data_dict['V'] = V
                 if dV is not None:
                     data_dict['dV'] = dV
-            
-            # Apply flagging
+
+            # Apply the flagging
             flagging_info = flag_channels(data_dict, flagging)
-            
-            # Extract kept channels
+
+            # Keep the unflagged channels
             kept_idx = flagging_info['kept_indices']
             freq_hz = freq_hz[kept_idx]
             lambda_sq = lambda_sq[kept_idx]
@@ -1389,20 +1294,20 @@ class DataLoader:
             dI = dI[kept_idx]
             dQ = dQ[kept_idx]
             dU = dU[kept_idx]
-            
+
             if V is not None:
                 V = V[kept_idx]
                 if dV is not None:
                     dV = dV[kept_idx]
-        
-        # Convert to fractional with error propagation
+
+        # Convert to fractional with the measured I
         q = Q / I
         u = U / I
-        
-        # Error propagation: σ²_q = (σ_Q/I)² + (Q·σ_I/I²)²
+
+        # Error propagation: σ_q² = (σ_Q / I)² + (Q σ_I / I²)²
         dq = np.sqrt((dQ / I)**2 + (Q * dI / I**2)**2)
         du = np.sqrt((dU / I)**2 + (U * dI / I**2)**2)
-        
+
         pol_data = PolarizationData(
             lambda_sq=lambda_sq,
             Q=q,
@@ -1412,53 +1317,46 @@ class DataLoader:
             I=I,
             I_err=dI
         )
-        
+
+        # Print a summary
         print(f"\nLoaded data from {filename}")
         print(f"  Mode: Physical → Direct Fractional")
         print(f"  Channels: {len(lambda_sq)}")
         print(f"  λ² range: [{lambda_sq.min():.6f}, {lambda_sq.max():.6f}] m²")
-        
+
         if flagging_info is not None:
             return pol_data, flagging_info
         else:
             return pol_data
-    
+
     @staticmethod
-    def load_fractional(
-        filename: str,
-        columns: Optional[Tuple[int, ...]] = None,
-        flagging: Optional[FlaggingConfig] = None,
-        load_stokes_v: bool = False
-    ) -> Union[PolarizationData, Tuple[PolarizationData, Dict]]:
+    def load_fractional(filename, columns=None, flagging: FlaggingConfig = None, load_stokes_v=False):
         """
-        Load data already in fractional form (I=1 assumed) with optional flagging.
-        
-        Mode C: Load q,u,dq,du → (optionally flag) → assume I=1
-        
+        Load data that are already fractional (I = 1), and flag it.
+
         Args:
-            filename: Path to data file
-            columns: Optional tuple of column indices
-                    Default: (0, 1, 2, 3, 4) for q,u,dq,du
-                    With V: (0, 1, 2, 3, 4, 5, 6) for q,u,v,dq,du,dv
-            flagging: Optional FlaggingConfig for channel flagging
-            load_stokes_v: If True, load Stokes V from file
-                    
+            filename: Text file of fractional data
+            columns: File column indices; default freq, q, u, dq, du (0-4), or
+                freq, q, u, v, dq, du, dv (0-6) with load_stokes_v
+            flagging: FlaggingConfig; None -> no flagging
+            load_stokes_v: Also read Stokes v (used by the V flagging step)
+
         Returns:
-            Without flagging: PolarizationData
-            With flagging: (PolarizationData, flagging_info)
+            PolarizationData, or (PolarizationData, flagging_info) when
+            flagging is used
         """
         if columns is None:
             if load_stokes_v:
                 columns = (0, 1, 2, 3, 4, 5, 6)  # freq, q, u, v, dq, du, dv
             else:
                 columns = (0, 1, 2, 3, 4)  # freq, q, u, dq, du
-        
-        # Load data
+
+        # Load the data
         data = np.loadtxt(filename)
         freq_hz = data[:, columns[0]]
         q = data[:, columns[1]]
         u = data[:, columns[2]]
-        
+
         if load_stokes_v and len(columns) >= 7:
             v = data[:, columns[3]]
             dq = data[:, columns[4]]
@@ -1469,26 +1367,25 @@ class DataLoader:
             dv = None
             dq = data[:, columns[3]]
             du = data[:, columns[4]]
-        
-        # Convert frequency to lambda_sq
+
+        # Frequency -> λ²
         lambda_sq = (C_LIGHT / freq_hz)**2
 
         # =================================================================
-        # Apply flagging if requested
+        # Flagging (optional), with I = 1 exactly (so Q = q, dI = 0, ...)
         # =================================================================
         flagging_info = None
         if flagging is not None:
-            # For fractional data, I=1 so we construct I and error arrays
+            # I = 1 with no error, for the flagging steps that use I
             I = np.ones_like(q)
-            dI = np.zeros_like(q)  # No I error for fractional data (I=1 exactly)
-            
-            # Convert fractional Q,U to absolute for flagging consistency
-            Q = q * I  # = q since I=1
-            U = u * I  # = u since I=1
-            dQ = dq * I  # = dq since I=1
-            dU = du * I  # = du since I=1
-            
-            # Build data dict for flagging
+            dI = np.zeros_like(q)
+
+            Q = q * I
+            U = u * I
+            dQ = dq * I
+            dU = du * I
+
+            # Data dict for flagging
             data_dict = {
                 'freq': freq_hz,
                 'I': I,
@@ -1498,18 +1395,18 @@ class DataLoader:
                 'dQ': dQ,
                 'dU': dU
             }
-            
+
             if v is not None:
-                V = v * I  # = v since I=1
+                V = v * I
                 data_dict['V'] = V
                 if dv is not None:
-                    dV = dv * I  # = dv since I=1
+                    dV = dv * I
                     data_dict['dV'] = dV
-            
-            # Apply flagging
+
+            # Apply the flagging
             flagging_info = flag_channels(data_dict, flagging)
-            
-            # Extract kept channels
+
+            # Keep the unflagged channels
             kept_idx = flagging_info['kept_indices']
             freq_hz = freq_hz[kept_idx]
             lambda_sq = lambda_sq[kept_idx]
@@ -1517,12 +1414,12 @@ class DataLoader:
             u = u[kept_idx]
             dq = dq[kept_idx]
             du = du[kept_idx]
-            
+
             if v is not None:
                 v = v[kept_idx]
                 if dv is not None:
                     dv = dv[kept_idx]
-        
+
         pol_data = PolarizationData(
             lambda_sq=lambda_sq,
             Q=q,
@@ -1530,114 +1427,86 @@ class DataLoader:
             Q_err=dq,
             U_err=du
         )
-        
+
+        # Print a summary
         print(f"\nLoaded data from {filename}")
         print(f"  Mode: Already Fractional (I=1)")
         print(f"  Channels: {len(lambda_sq)}")
         print(f"  λ² range: [{lambda_sq.min():.6f}, {lambda_sq.max():.6f}] m²")
-        
+
         if flagging_info is not None:
             return pol_data, flagging_info
         else:
             return pol_data
 
 
-def save_polarization_data(data: PolarizationData, filename: str, 
-                           output_dir: Path = None, include_I: bool = True):
+# =============================================================================
+# SAVING AND VALIDATION
+# =============================================================================
+
+def save_polarization_data(data: PolarizationData, filename, output_dir=None, include_I=True):
     """
-    Save polarization data to ASCII file.
-    
-    Format depends on include_I flag:
-    - If True: freq(Hz), I, Q, U, dI, dQ, dU (physical or fractional)
-    - If False: freq(Hz), Q, U, dQ, dU (fractional only)
-    
+    Save polarization data to a text file.
+
+    Columns are freq (Hz), I, Q, U, dI, dQ, dU when include_I is set and the
+    data have I, otherwise freq (Hz), Q, U, dQ, dU. Q and U are saved as they
+    are held (fractional for every loading mode).
+
     Args:
-        data: PolarizationData object
-        filename: Name of output file (with .txt extension)
-        output_dir: Directory to save file (default: current directory)
-        include_I: If True and I is available, save I column
+        data: PolarizationData to save
+        filename: Output file name (e.g. 'data.txt')
+        output_dir: Output directory; None -> current directory
+        include_I: Include the I and dI columns (when data.I is set)
     """
     if output_dir is None:
         output_dir = Path.cwd()
     else:
         output_dir = Path(output_dir)
-    
     output_dir.mkdir(parents=True, exist_ok=True)
-    
-    # Convert lambda_sq to frequency in Hz
+
     freq_hz = C_LIGHT / np.sqrt(data.lambda_sq)
-    
+
     if include_I and data.I is not None:
-        # Save with I column
-        output = np.column_stack([
-            freq_hz,
-            data.I,
-            data.Q,
-            data.U,
-            data.I_err,
-            data.Q_err,
-            data.U_err
-        ])
+        output = np.column_stack([freq_hz, data.I, data.Q, data.U,
+                                  data.I_err, data.Q_err, data.U_err])
     else:
-        # Save without I column (fractional only)
-        output = np.column_stack([
-            freq_hz,
-            data.Q,
-            data.U,
-            data.Q_err,
-            data.U_err
-        ])
-    
+        output = np.column_stack([freq_hz, data.Q, data.U, data.Q_err, data.U_err])
+
     filepath = output_dir / filename
     np.savetxt(filepath, output, fmt='%.10e')
-    
     print(f"Saved data: {filepath}")
 
 
-def save_flagged_data(flagging_info: Dict, filename: str,
-                      output_dir: Path = None):
+def save_flagged_data(flagging_info, filename, output_dir=None):
     """
-    Save flagged data to ASCII file with flagging information in header.
-    
-    This creates a new data file containing only the kept (unflagged) channels,
-    with comprehensive flagging statistics in commented header lines. The output
-    file can be loaded directly in subsequent runs to skip re-flagging.
-    
+    Save the kept (unflagged) channels to a text file, with a flagging summary header.
+
+    The file can be loaded directly in later runs to skip re-flagging. The '#'
+    header lists the channel counts, the flagging steps applied and the
+    columns: freq (Hz), I, Q, U, dI, dQ, dU, or freq (Hz), I, Q, U, V, dI, dQ,
+    dU, dV when the data have V.
+
     Args:
-        flagging_info: Dictionary from flag_channels() containing:
-            - 'raw_data': Original data before flagging
-            - 'kept_indices': Indices of kept channels
-            - 'flag_counts': Statistics per flagging criterion
-            - 'n_total', 'n_flagged', 'n_kept'
-        filename: Name of output file (with .txt extension)
-        output_dir: Directory to save file (default: current directory)
-    
-    Output file format:
-        Header lines (all start with #):
-            - Flagging summary statistics
-            - Flagging criteria applied
-            - Column descriptions
-        Data columns:
-            - Depends on what was in raw_data
-            - Typical: freq(Hz), I, Q, U, dI, dQ, dU
-            - With V: freq(Hz), I, Q, U, V, dI, dQ, dU, dV
+        flagging_info: Dict from flag_channels
+        filename: Output file name (e.g. 'data_flagged.txt')
+        output_dir: Output directory; None -> current directory
     """
     if output_dir is None:
         output_dir = Path.cwd()
     else:
         output_dir = Path(output_dir)
-    
+
     output_dir.mkdir(parents=True, exist_ok=True)
-    
-    # Extract data
+
+    # Extract the data
     raw_data = flagging_info['raw_data']
     kept_idx = flagging_info['kept_indices']
     n_total = flagging_info['n_total']
     n_flagged = flagging_info['n_flagged']
     n_kept = flagging_info['n_kept']
     flag_counts = flagging_info['flag_counts']
-    
-    # Build header with flagging information
+
+    # Header with the flagging information
     header_lines = []
     header_lines.append("="*70)
     header_lines.append("FLAGGED DATA - KEPT CHANNELS ONLY")
@@ -1648,14 +1517,14 @@ def save_flagged_data(flagging_info: Dict, filename: str,
     header_lines.append(f"  Flagged: {n_flagged} ({100*n_flagged/n_total:.1f}%)")
     header_lines.append(f"  Kept: {n_kept} ({100*n_kept/n_total:.1f}%)")
     header_lines.append("")
-    
+
     if flag_counts:
         header_lines.append("FLAGGING CRITERIA APPLIED:")
         for criterion, info in flag_counts.items():
             count = info['count']
             header_lines.append(f"  - {criterion}: {count} channels")
-            
-            # Add detailed info for each criterion
+
+            # Step-specific details
             if criterion == 'Stokes I clipping':
                 header_lines.append(f"      Specification: {info['spec']}")
             elif criterion == 'Frequency ranges':
@@ -1671,8 +1540,8 @@ def save_flagged_data(flagging_info: Dict, filename: str,
     else:
         header_lines.append("FLAGGING CRITERIA APPLIED: None")
         header_lines.append("")
-    
-    # Determine column format from raw_data keys
+
+    # Column format from the raw_data keys
     has_V = 'V' in raw_data
     if has_V:
         header_lines.append("COLUMN FORMAT: freq(Hz) I Q U V dI dQ dU dV")
@@ -1680,66 +1549,62 @@ def save_flagged_data(flagging_info: Dict, filename: str,
     else:
         header_lines.append("COLUMN FORMAT: freq(Hz) I Q U dI dQ dU")
         columns_to_save = ['freq', 'I', 'Q', 'U', 'dI', 'dQ', 'dU']
-    
+
     header_lines.append("="*70)
-    
-    # Build header string
     header = "\n".join(header_lines)
-    
-    # Extract kept channels from raw data
+
+    # Kept channels of each column
     data_arrays = []
     for col in columns_to_save:
         if col in raw_data:
             data_arrays.append(np.asarray(raw_data[col])[kept_idx])
         else:
-            # Handle missing columns gracefully
             if col == 'V' or col == 'dV':
-                continue  # Skip optional V columns if not present
+                continue  # V columns are optional
             else:
                 raise KeyError(f"Required column '{col}' not in raw_data")
-    
-    # Stack into output array
+
+    # Stack and save
     output = np.column_stack(data_arrays)
-    
-    # Save to file
     filepath = output_dir / filename
     np.savetxt(filepath, output, header=header, fmt='%.10e')
-    
+
     print(f"Saved flagged data: {filepath}")
     print(f"  Kept {n_kept}/{n_total} channels ({100*n_kept/n_total:.1f}%)")
 
 
-def validate_data(data: PolarizationData) -> bool:
+def validate_data(data: PolarizationData):
     """
-    Validate polarization data for fitting.
-    
-    Checks:
-    - No NaN or Inf values
-    - Positive errors
-    - Reasonable fractional polarization (|p| <= 1)
-    
+    Check the data are fit for fitting.
+
+    Raises if any λ², Q, U or error is NaN / Inf or an error is ≤ 0; warns
+    (without raising) if any channel has p > 1.5.
+
     Args:
-        data: PolarizationData to validate
-        
+        data: PolarizationData
+
     Returns:
-        True if valid, raises ValueError if invalid
+        True if the data pass
+
+    Raises:
+        ValueError: On non-finite values or non-positive errors
     """
-    # Check for NaN/Inf
+    # Check for NaN / Inf
     for name, arr in [('lambda_sq', data.lambda_sq), ('Q', data.Q), ('U', data.U),
                       ('Q_err', data.Q_err), ('U_err', data.U_err)]:
         if np.any(~np.isfinite(arr)):
             raise ValueError(f"{name} contains NaN or Inf values")
-    
-    # Check positive errors
+
+    # Check the errors are positive
     if np.any(data.Q_err <= 0):
         raise ValueError("Q_err must be positive")
     if np.any(data.U_err <= 0):
         raise ValueError("U_err must be positive")
-    
-    # Check reasonable polarization fraction
+
+    # p > 1 is possible from noise alone, so only warn well above it
     p = data.p
-    if np.any(p > 1.5):  # Allow some margin for noise
+    if np.any(p > 1.5):
         n_bad = np.sum(p > 1.5)
         print(f"Warning: {n_bad} channels have p > 1.5 (possibly noisy)")
-    
+
     return True

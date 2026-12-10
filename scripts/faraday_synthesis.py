@@ -14,17 +14,20 @@ except ImportError:
         import tomli as tomllib
     except ImportError:
         raise ImportError("Python ≥3.11 required for tomllib, or install tomli: pip install tomli")
+# Library modules are in scripts/, source_config.py at the repository root
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'scripts'),
+                str(Path(__file__).resolve().parent.parent)]
+
 from faraday_plot import plot_flagging_diagnostic
-from faraday_data import DataLoader, FlaggingConfig
+from faraday_data import DataLoader, load_flagging_config
 from faraday_utils import load_iono_rm
-from source_config import (SOURCE_NAME, SOURCE_DIR, PHI_SYS, IONO_LOC, IONO_HALF_WINDOW_MIN,
+from source_config import (BASE_DIR, FLAGGING_CONFIG_FILE, SOURCE_NAME, SOURCE_DIR, PHI_SYS, IONO_LOC, IONO_HALF_WINDOW_MIN,
                            ISM_EXCLUDE, MIN_PEAK_SNR,
                            RMSYNTH_WEIGHTING, RMSYNTH_PHI_MAX, RMSYNTH_I_POLY_ORDER,
                            RMSYNTH_SUPER_RESOLUTION, RMCLEAN_CUTOFF, RMCLEAN_WINDOW_CUTOFF,
                            RMCLEAN_CUTOFF_OVERRIDES, RMCLEAN_WINDOW_CUTOFF_OVERRIDES)
 import subprocess
 
-FLAGGING_CONFIG_FILE = Path(__file__).parent / 'flagging_config.toml'
 
 # Environment for the rmsynth1d / rmclean1d subprocesses: hides RM-Tools'
 # "pkg_resources is deprecated" warning (keeps any PYTHONWARNINGS you already set)
@@ -37,7 +40,7 @@ RMTOOLS_ENV = {**os.environ, 'PYTHONWARNINGS': ','.join(
 # =============================================================================
 # Source name, iono/ISM and all RM synthesis / CLEAN settings (RMSYNTH_*, RMCLEAN_*)
 # are set in source_config.py.
-# TARGETS: subdirectories of ../files/ that contain a QU_text/ folder of input spectra.
+# TARGETS: subdirectories of files/ that contain a QU_text/ folder of input spectra.
 # Defaults to SOURCE_DIR; can be overridden on the command line: python3 faraday_synthesis.py target other_source
 TARGETS = sys.argv[1:] or [SOURCE_DIR]
 
@@ -146,9 +149,9 @@ def summarise_ism_rm(target, input_files, output_path):
           f"corrected for spinifex iono and PHI_SYS, written to {out_file}")
 
 
-def process_target(target, flagging_cfg):
-    files_path = Path(__file__).parent.parent / 'files' / target / 'QU_text'
-    output_path = Path(__file__).parent.parent / 'rmsynth' / target
+def process_target(target):
+    files_path = BASE_DIR / 'files' / target / 'QU_text'
+    output_path = BASE_DIR / 'rmsynth' / target
     input_files = _resolve_files(files_path)
 
     if not input_files:
@@ -176,37 +179,8 @@ def process_target(target, flagging_cfg):
             print(f"Skipping {base_name} (already fit).")
             continue
 
-        stokes_i = np.median(np.loadtxt(input_file)[:, 1])
-
-        # Build flagging params: default + first matching override
-        fparams = dict(flagging_cfg['default'])
-        for override in flagging_cfg.get('overrides', []):
-            if any(m in base_name for m in override['match']):
-                fparams.update({k: v for k, v in override.items() if k != 'match'})
-                print(f"Flagging: applied override (match={override['match']})")
-                break
-        else:
-            print("Flagging: using default configuration")
-
-        spectrum_jitter = fparams['jitter_frac'] * stokes_i
-        print(f"Stokes I median: {stokes_i:.6f}, jitter: {spectrum_jitter:.6f}")
-
-        flagging = FlaggingConfig(
-            sigma_clip_extreme=fparams['sigma_clip_extreme'],
-            freq_ranges=fparams['freq_ranges'],
-            clip_stokes_i=None,
-            max_iter=100,
-            sigma_clip_errors=fparams['sigma_clip_errors'],
-            sigma_clip_errors_space='log',
-            sigma_clip_spectrum=fparams['sigma_clip_spectrum'],
-            spectrum_deg=fparams['spectrum_deg'],
-            spectrum_jitter=spectrum_jitter,
-            spectrum_clip_sided=fparams['spectrum_clip_sided'],
-            spectrum_stokes=fparams['spectrum_stokes'],
-            sigma_clip_v=fparams['sigma_clip_v'],
-            clip_v_against='median',
-            verbose=True,
-        )
+        # Same flagging as faraday_obs_fit.py, so RM synthesis and the fits use the same channels
+        flagging = load_flagging_config(input_file, FLAGGING_CONFIG_FILE)
 
         load_result = DataLoader.load_physical_with_fit(input_file, I_model='polynomial',
                                                         flagging=flagging, load_stokes_v=True)
@@ -241,7 +215,7 @@ def process_target(target, flagging_cfg):
 
 def print_settings(flagging_cfg):
     """Summary of every setting this run uses (from source_config.py and flagging_config.toml)."""
-    base = Path(__file__).parent.parent
+    base = BASE_DIR
     overrides = lambda d: f"; overrides {d}" if d else ""   # list per-epoch overrides only if set
     rows = [
         ("Targets",          ', '.join(TARGETS)),
@@ -270,7 +244,7 @@ def main():
     print_settings(flagging_cfg)
     for target in TARGETS:
         print(f"\n{'='*60}\nTarget: {target}\n{'='*60}")
-        process_target(target, flagging_cfg)
+        process_target(target)
 
 
 if __name__ == "__main__":

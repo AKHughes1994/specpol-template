@@ -2,25 +2,24 @@
 import matplotlib
 matplotlib.use('Agg')
 
-import re
 import sys
+import time
 import numpy as np
 from pathlib import Path
-from astropy.time import Time
-try:
-    import tomllib
-except ImportError:
-    try:
-        import tomli as tomllib
-    except ImportError:
-        raise ImportError("Python ≥3.11 required for tomllib, or install tomli: pip install tomli")
+
+_T_START = time.perf_counter()   # run time, printed at the end
+
+# Library modules are in scripts/, source_config.py at the repository root
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'scripts'),
+                str(Path(__file__).resolve().parent.parent)]
+
 from faraday_utils import (ThinComponent, ThickComponent, ThinPowerLawComponent, CompositeModel,
-                           create_lambda_sq_grid, load_iono_rm)
+                           load_iono_rm)
 from faraday_model import FitSetup, FaradayFitter, load_results
 from faraday_plot import (plot_data_diagnostic, plot_fit_results, plot_corner,
-                          plot_convergence, plot_fdf_diagnostic, plot_flagging_diagnostic, plot_thick_component_band_response)
-from faraday_data import (DataLoader, IFitter, PolarizationData, FlaggingConfig,
-                          save_flagged_data)
+                          plot_convergence, plot_fdf_diagnostic, plot_flagging_diagnostic, plot_thick_component_band_response,
+                          plot_sigma_phi_prior)
+from faraday_data import DataLoader, load_flagging_config, save_flagged_data
 from faraday_processing import (process_posterior_modes, ProcessingConfig)
 
 
@@ -91,7 +90,7 @@ def phi_range_from_rmclean(data_file_arg, threshold_frac, padding, fallback_phi_
 # =============================================================================
 # Command line: python3 faraday_obs_fit.py MODEL_TYPE DATA_FILE
 # MODEL_TYPE examples: 'S', 'SS', 'ST', 'PP', 'SPT', 'SSTT', etc.
-# DATA_FILE e.g. ../files/<SOURCE_DIR>/QU_text/<SOURCE_NAME>_QU_<YYYYMMDD>.txt
+# DATA_FILE e.g. files/<SOURCE_DIR>/QU_text/<SOURCE_NAME>_QU_<YYYYMMDD>.txt
 if len(sys.argv) < 3:
     sys.exit("Usage: python3 faraday_obs_fit.py MODEL_TYPE DATA_FILE")
 MODEL_TYPE = sys.argv[1].upper()
@@ -99,26 +98,23 @@ DATA_FILE_ARG = sys.argv[2]
 
 # =============================================================================
 # SOURCE-SPECIFIC SETTINGS — set in source_config.py (source name, band, ISM/iono
-# RM constraint, prior ranges); per-epoch flagging in flagging_config.toml
+# RM constraint, prior ranges, fit options, nested sampling); per-epoch flagging
+# in flagging_config.toml
 # =============================================================================
-from source_config import (SOURCE_NAME, CENTRAL_FREQ_GHZ, LAMBDA_SQ_REF, P0_MAX,
+from source_config import (FLAGGING_CONFIG_FILE, SOURCE_NAME, CENTRAL_FREQ_GHZ, LAMBDA_SQ_REF,
                            CONSTRAIN_ISM_RM, PHI_ISM, PHI_SYS, PHI_ISM_SIGMA, PHI_ISM_RANGE,
                            IONO_LOC, IONO_HALF_WINDOW_MIN, PHI_MIN, PHI_MAX,
-                           SIGMA_PHI_MIN, SIGMA_PHI_MAX,
-                           MIXED_ST_CONSTRAINED_PHI_RM, USE_PEAKED_ANGLE_PRIOR,
-                           PEAKED_ANGLE_K, PEAKED_ANGLE_DEG,
+                           P0_PRIOR, PSI_0_PRIOR, PEAKED_ANGLE_K, PEAKED_ANGLE_DEG,
+                           SIGMA_PHI_PRIOR, N_PRIOR, BETA_PRIOR, MIXED_ST_CONSTRAINED_PHI_RM,
                            TIE_RM, SKIP_IF_EXISTS, USE_RMCLEAN_PHI_RANGE, REQUIRE_RMCLEAN,
-                           RMCLEAN_THRESHOLD_FRAC, RMCLEAN_PHI_PADDING)
+                           RMCLEAN_THRESHOLD_FRAC, RMCLEAN_PHI_PADDING,
+                           SAMPLER, N_CORES, N_TRIALS, MASTER_SEED, NLIVE_FACTOR, SAMPLER_BOUND,
+                           WALKS_BASE, WALKS_PER_PARAM, SLICE_FACTOR, DLOGZ, NLIVE_INIT_DIV,
+                           NLIVE_BATCH_DIV, N_EFFECTIVE, MAX_ITER, MAX_CALL)
 
-
-MASTER_SEED = 25031995  # big day
+# Random state (seeded by MASTER_SEED; each trial gets its own stream in the fit loop)
 _seed_seq = np.random.SeedSequence(MASTER_SEED)
-rng = np.random.default_rng(MASTER_SEED)  # overridden per trial in the fit loop
-
-N_CORES = 15   # Or set to None to use N - 2 cores
-N_TRIALS = 1   # Repeat the fit N times with independent posterior draws; 1 = normal single run
-
-# TIE_RM, SKIP_IF_EXISTS and the RM-CLEAN prior-range settings are in source_config.py
+rng = np.random.default_rng(MASTER_SEED)
 
 # FDF plot phi ranges, rad/m². Each is either None (auto: the fit-results panel
 # zooms on the model and RM-CLEAN components; the diagnostic plot is centred on
@@ -126,11 +122,6 @@ N_TRIALS = 1   # Repeat the fit N times with independent posterior draws; 1 = no
 FDF_PHI_RANGE      = None   # Fit-results plot FDF panel
 FDF_DIAG_PHI_RANGE = 500.0  # Standalone FDF diagnostic plot (only when 'P' not in MODEL_TYPE)
 
-NLIVE_FACTOR = 150
-SLICE_FACTOR = 3.0
-SAMPLER = 'dynamic'
-
-FLAGGING_CONFIG_FILE = Path(__file__).parent / 'flagging_config.toml'
 
 # =============================================================================
 # DERIVED SAMPLER CONFIGURATION
@@ -156,25 +147,27 @@ if TIE_RM and n_rm_components > 1:
 else:
     n_parameters = 3 * n_thin_components + 5 * n_thick_components + 4 * n_powerlaw_components
 
+# Sampler settings scaled with the number of parameters (source_config.py: Nested sampling)
 nlive = NLIVE_FACTOR * n_parameters
 slices = 3 + int(SLICE_FACTOR * n_parameters)
-walks = 25 + 15 * n_parameters
+walks = WALKS_BASE + WALKS_PER_PARAM * n_parameters
 
 print(f"Model has {n_parameters} parameters ({n_thin_components} thin, {n_thick_components} thick, {n_powerlaw_components} powerlaw)")
 print(f"Setting nlive = {NLIVE_FACTOR} * {n_parameters} = {nlive}")
 
+# dynesty sampler and run arguments
 if SAMPLER == 'static':
     FIT_KWARGS = {
-        'sampler': {'nlive': nlive, 'bound': 'multi', 'sample': 'rslice', 'slices': slices, 'rstate': rng},
-        'run': {'dlogz': 0.01, 'maxiter': None, 'maxcall': None}
+        'sampler': {'nlive': nlive, 'bound': SAMPLER_BOUND, 'sample': 'rslice', 'slices': slices,
+                    'rstate': rng},
+        'run': {'dlogz': DLOGZ, 'maxiter': MAX_ITER, 'maxcall': MAX_CALL}
     }
 elif SAMPLER == 'dynamic':
     FIT_KWARGS = {
-        'sampler': {'bound': 'multi', 'sample': 'rwalk', 'walks': walks, 'rstate': rng},
-        # 'run': {'dlogz_init': 0.1, 'nlive_init': int(nlive / 3.0), 'nlive_batch': int(nlive / 6.0),
-        #         'n_effective': 10_000, 'maxiter': None, 'maxcall': None}
-        'run': {'dlogz_init': 0.01, 'nlive_init': int(nlive / 2.0), 'nlive_batch': int(nlive / 6.0),
-                'n_effective': 10_000, 'maxiter': None, 'maxcall': None}
+        'sampler': {'bound': SAMPLER_BOUND, 'sample': 'rwalk', 'walks': walks, 'rstate': rng},
+        'run': {'dlogz_init': DLOGZ, 'nlive_init': int(nlive / NLIVE_INIT_DIV),
+                'nlive_batch': int(nlive / NLIVE_BATCH_DIV), 'n_effective': N_EFFECTIVE,
+                'maxiter': MAX_ITER, 'maxcall': MAX_CALL}
     }
 else:
     raise ValueError(f"Invalid SAMPLER option: {SAMPLER}")
@@ -210,44 +203,33 @@ if USE_RMCLEAN_PHI_RANGE:
         else:
             print(f"WARNING: RMclean {_name}.dat not found — fit plot will not show this overlay.")
 
-_PSI_0_DIST = 'peaked' if USE_PEAKED_ANGLE_PRIOR else 'uniform'
+# Priors from source_config.py; phi_min / phi_max are this epoch's Faraday-depth range
+POLAR_PRIOR = {
+    'p0_bounds': P0_PRIOR,
+    'psi_0_bounds': (-np.pi/2, np.pi/2, PSI_0_PRIOR),
+    'peaked_k': PEAKED_ANGLE_K,
+    'peaked_angle_deg': PEAKED_ANGLE_DEG,
+}
 
-# Using polar conversion style for intuitive p0 specification
 THIN_PRIOR = {
     'type': 'ThinComponent',
-    'polar_conversion': {
-        'p0_bounds': (0.0, P0_MAX, 'radial_uniform'),      # Uniform in p0 (no bias)
-        'psi_0_bounds': (-np.pi/2, np.pi/2, _PSI_0_DIST),       # Unbounded angle
-        'peaked_k': PEAKED_ANGLE_K,
-        'peaked_angle_deg': PEAKED_ANGLE_DEG,
-    },
-    'phi_rm': ('uniform', phi_min, phi_max)
+    'polar_conversion': POLAR_PRIOR,
+    'phi_rm': ('uniform', phi_min, phi_max),
 }
 
 THICK_PRIOR = {
     'type': 'ThickComponent',
-    'polar_conversion': {
-        'p0_bounds': (0.0, P0_MAX, 'radial_uniform'),      # Uniform in p0 (no bias)
-        'psi_0_bounds': (-np.pi/2, np.pi/2, _PSI_0_DIST),       # Unbounded angle
-        'peaked_k': PEAKED_ANGLE_K,
-        'peaked_angle_deg': PEAKED_ANGLE_DEG,
-    },
+    'polar_conversion': POLAR_PRIOR,
     'phi_peak': ('uniform', phi_min, phi_max),
-    'sigma_phi': ('log_uniform', SIGMA_PHI_MIN, SIGMA_PHI_MAX),
-    'N': ('log_uniform', 2.0, 50.0),
-    'effective_width_mode': False
+    'sigma_phi': SIGMA_PHI_PRIOR,
+    'N': N_PRIOR,
 }
 
 POWERLAW_PRIOR = {
     'type': 'ThinPowerLawComponent',
-    'polar_conversion': {
-        'p0_bounds': (0.0, P0_MAX, 'radial_uniform'),
-        'psi_0_bounds': (-np.pi/2, np.pi/2, _PSI_0_DIST),
-        'peaked_k': PEAKED_ANGLE_K,
-        'peaked_angle_deg': PEAKED_ANGLE_DEG,
-    },
+    'polar_conversion': POLAR_PRIOR,
     'phi_rm': ('uniform', phi_min, phi_max),
-    'beta': ('uniform', -5.0, 5.0),
+    'beta': BETA_PRIOR,
 }
 
 
@@ -300,56 +282,7 @@ if N_TRIALS == 1:
 # =============================================================================
 # FLAGGING CONFIGURATION
 # =============================================================================
-print("Loading data to calculate Stokes I median...")
-data_for_jitter = np.loadtxt(DATA_LOC)
-stokes_i_median = np.median(data_for_jitter[:, 1])
-
-# Load flagging parameters from TOML; apply the first matching override for data_id
-with open(FLAGGING_CONFIG_FILE, 'rb') as _f:
-    _cfg = tomllib.load(_f)
-
-_fparams = dict(_cfg['default'])
-for _override in _cfg.get('overrides', []):
-    if any(m in data_id for m in _override['match']):
-        _fparams.update({k: v for k, v in _override.items() if k != 'match'})
-        print(f"Flagging: applied override (match={_override['match']})")
-        break
-else:
-    print("Flagging: using default configuration")
-
-JITTER_FRAC         = _fparams['jitter_frac']
-sigma_clip_extreme  = _fparams['sigma_clip_extreme']
-sigma_clip_v        = _fparams['sigma_clip_v']
-sigma_clip_errors   = _fparams['sigma_clip_errors']
-sigma_clip_spectrum = _fparams['sigma_clip_spectrum']
-spectrum_clip_sided = _fparams['spectrum_clip_sided']
-spectrum_deg        = _fparams['spectrum_deg']
-spectrum_stokes     = _fparams['spectrum_stokes']
-freq_ranges         = _fparams['freq_ranges']
-
-spectrum_jitter = JITTER_FRAC * stokes_i_median
-print(f"Stokes I median: {stokes_i_median:.6f}")
-print(f"Jitter fraction: {JITTER_FRAC} ({JITTER_FRAC*100:.1f}%)")
-print(f"Calculated jitter: {spectrum_jitter:.6f}")
-
-load_stokes_v = True
-
-flagging = FlaggingConfig(
-    sigma_clip_extreme=sigma_clip_extreme,
-    freq_ranges=freq_ranges,
-    clip_stokes_i=None,
-    max_iter=10,
-    sigma_clip_errors=sigma_clip_errors,
-    sigma_clip_errors_space='log',
-    sigma_clip_spectrum=sigma_clip_spectrum,
-    spectrum_deg=spectrum_deg,
-    spectrum_jitter=spectrum_jitter,
-    spectrum_clip_sided=spectrum_clip_sided,
-    spectrum_stokes=spectrum_stokes,
-    sigma_clip_v=sigma_clip_v,
-    clip_v_against='median',
-    verbose=True,
-)
+flagging = load_flagging_config(DATA_LOC, FLAGGING_CONFIG_FILE)
 
 
 # =============================================================================
@@ -358,7 +291,7 @@ flagging = FlaggingConfig(
 print("Loading data...")
 load_result = DataLoader.load_physical_with_fit(DATA_LOC, I_model='power-law', poly_degree=4,
                                                  central_freq=CENTRAL_FREQ_GHZ,
-                                                 flagging=flagging, load_stokes_v=load_stokes_v)
+                                                 flagging=flagging, load_stokes_v=True)
 
 if flagging is not None:
     data, I_fitter, flagging_info = load_result
@@ -478,6 +411,7 @@ if CONSTRAIN_ISM_RM:
 print(f"\nModel type: {MODEL_TYPE}")
 setup = FitSetup(model, priors, data, enforce_ordering=True, tie_phi_rm=TIE_RM, lambda_sq_ref=LAMBDA_SQ_REF)
 print(f"Setup created: {setup.ndim} parameters")
+plot_sigma_phi_prior(setup, filename=f'{data_id}_sigma_phi_prior.png', output_dir=PLOTS_DIR)
 
 # =============================================================================
 # FITTING & RESULTS  (looped N_TRIALS times)
@@ -576,4 +510,4 @@ for _trial in range(N_TRIALS):
                            filename=f"{data_id}_{MODEL_TYPE}{_sfx}_fdf.png", output_dir=_plots_dir,
                            plot_posterior_samples=True)
 
-print("\nAll done!")
+print(f"\nAll done! Run time: {time.perf_counter() - _T_START:.1f} s")

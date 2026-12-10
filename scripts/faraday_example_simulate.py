@@ -14,7 +14,7 @@ Workflow:
 5. Post-process posteriors (mode detection, derived parameters)
 6. Diagnostic plots: fit results, corner plots, convergence, FDF
 
-All outputs saved to: ../simulated/
+All outputs saved to: simulated/
 """
 
 import matplotlib
@@ -23,28 +23,45 @@ matplotlib.use('Agg')
 import copy
 import subprocess
 import tempfile
+import time
 import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 import sys
-from typing import Optional, Tuple, Union
+
+# Library modules are in scripts/, source_config.py at the repository root
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'scripts'),
+                str(Path(__file__).resolve().parent.parent)]
 
 from faraday_data import DataLoader, PolarizationData
 from faraday_utils import (ThinComponent, ThickComponent, ThinPowerLawComponent, CompositeModel,
                            compute_polarization_quantities, compute_rmtf, C_LIGHT)
-from faraday_model import FitSetup, FaradayFitter, update_model_from_params
+from faraday_model import FitSetup, FaradayFitter, load_results, update_model_from_params
 from faraday_plot import (plot_data_diagnostic, plot_fit_results, plot_corner,
-                         plot_convergence, plot_fdf_diagnostic,
+                         plot_convergence, plot_fdf_diagnostic, plot_sigma_phi_prior,
                          setup_publication_quality, add_ticks_all_sides)
 from faraday_processing import process_posterior_modes, ProcessingConfig
-from source_config import BASE_DIR, SOURCE_DIR
+from source_config import (BASE_DIR, SOURCE_DIR,
+                           # RM synthesis / CLEAN (as in faraday_synthesis.py)
+                           RMSYNTH_WEIGHTING, RMSYNTH_PHI_MAX, RMSYNTH_I_POLY_ORDER,
+                           RMSYNTH_SUPER_RESOLUTION, RMCLEAN_CUTOFF, RMCLEAN_WINDOW_CUTOFF,
+                           # Priors and fit options (as in faraday_obs_fit.py)
+                           P0_PRIOR, PSI_0_PRIOR, PEAKED_ANGLE_K, PEAKED_ANGLE_DEG,
+                           PHI_MIN, PHI_MAX, SIGMA_PHI_PRIOR, N_PRIOR, BETA_PRIOR,
+                           MIXED_ST_CONSTRAINED_PHI_RM, TIE_RM, SKIP_IF_EXISTS,
+                           USE_RMCLEAN_PHI_RANGE, REQUIRE_RMCLEAN,
+                           RMCLEAN_THRESHOLD_FRAC, RMCLEAN_PHI_PADDING,
+                           # Nested sampling (as in faraday_obs_fit.py)
+                           SAMPLER, N_CORES, MASTER_SEED, NLIVE_FACTOR, SAMPLER_BOUND,
+                           WALKS_BASE, WALKS_PER_PARAM, SLICE_FACTOR, DLOGZ, NLIVE_INIT_DIV,
+                           NLIVE_BATCH_DIV, N_EFFECTIVE, MAX_ITER, MAX_CALL)
 
 
 # =============================================================================
 # PATHS
 # =============================================================================
 
-output_dir = Path(__file__).parent.parent / "simulated"
+output_dir = BASE_DIR / "simulated"
 output_dir.mkdir(parents=True, exist_ok=True)
 print(f"Output directory: {output_dir.absolute()}")
 
@@ -107,13 +124,21 @@ QUICK_MODE = False
 # Reference frequency (GHz) for the Stokes I power laws and per-component p0
 NU_REF_GHZ = 1.3
 
-# FREQUENCY CHANNELS
-# By default the simulation uses every channel found in your QU text files
-# (files/<SOURCE_DIR>/QU_text/*.txt, all epochs combined), so it matches your band.
-# If there are none, or USE_DATA_CHANNELS = False, FREQ_RANGE / N_CHANNELS in
-# run_test_scenario (SECTION 2) are used instead.
+# FREQUENCY CHANNELS, the first of these that is set:
+#   MEERKAT_BANDS      MeerKAT bands, e.g. ['L', 'S0'], MEERKAT_N_CHAN equal channels each. Channels inside
+#                      a band earlier in the list are dropped, so overlaps (UHF/L, S0-S4) count once
+#   USE_DATA_CHANNELS  every channel in your QU text files (files/<SOURCE_DIR>/QU_text/*.txt, all epochs)
+#   FREQ_RANGE / N_CHANNELS in run_test_scenario (SECTION 2)
+MEERKAT_BANDS = None
+MEERKAT_N_CHAN = 1024
 USE_DATA_CHANNELS = True
 QU_TEXT_DIR = BASE_DIR / 'files' / SOURCE_DIR / 'QU_text'
+
+MEERKAT_BAND_GHZ = {   # band: (lower edge, upper edge), GHz
+    'UHF': (0.544, 1.088), 'L': (0.856, 1.712),
+    'S0': (1.75, 2.625), 'S1': (1.96875, 2.84375), 'S2': (2.1875, 3.0625),
+    'S3': (2.40625, 3.28125), 'S4': (2.625, 3.5),
+}
 
 
 # =============================================================================
@@ -502,24 +527,40 @@ def match_components(fit_component_info, true_component_info, param_summary):
 # HELPER FUNCTION: FREQUENCY CHANNELS
 # =============================================================================
 
+def meerkat_channels_ghz(bands, n_chan):
+    """Channel centres (GHz) of MeerKAT bands, n_chan per band, without channels inside an earlier band."""
+    freqs = []
+    for i, band in enumerate(bands):
+        lo, hi = MEERKAT_BAND_GHZ[band]
+        f = lo + (hi - lo) / n_chan * (np.arange(n_chan) + 0.5)
+        for lo_prev, hi_prev in (MEERKAT_BAND_GHZ[b] for b in bands[:i]):
+            f = f[(f < lo_prev) | (f > hi_prev)]
+        freqs.append(f)
+    return np.sort(np.concatenate(freqs))
+
+
 def get_channel_freqs_ghz(freq_ghz_range, n_channels):
     """
-    Sorted channel frequencies (GHz) to simulate.
+    Sorted channel frequencies (GHz) to simulate, and whether they are your data's channels.
 
-    Every channel in the QU text files (all epochs combined, duplicates
-    removed) if USE_DATA_CHANNELS and any exist; otherwise n_channels evenly
-    spaced over freq_ghz_range.
+    MEERKAT_BANDS if set; else every channel in the QU text files (all epochs
+    combined, duplicates removed) if USE_DATA_CHANNELS and any exist; otherwise
+    n_channels evenly spaced over freq_ghz_range.
     """
+    if MEERKAT_BANDS:
+        print(f"Channels from MeerKAT bands {'+'.join(MEERKAT_BANDS)}, {MEERKAT_N_CHAN} per band")
+        return meerkat_channels_ghz(MEERKAT_BANDS, MEERKAT_N_CHAN), False
+
     qu_files = sorted(QU_TEXT_DIR.glob('*.txt')) if USE_DATA_CHANNELS else []
     if qu_files:
         freq_hz = np.unique(np.concatenate([np.loadtxt(f, usecols=0, ndmin=1) for f in qu_files]))
         freq_ghz = freq_hz[np.isfinite(freq_hz) & (freq_hz > 0)] / 1e9
         print(f"Channels from {len(qu_files)} QU text file(s) in {QU_TEXT_DIR}")
-        return freq_ghz
+        return freq_ghz, True
 
     if USE_DATA_CHANNELS:
         print(f"No QU text files in {QU_TEXT_DIR}; using FREQ_RANGE / N_CHANNELS instead")
-    return np.linspace(freq_ghz_range[0], freq_ghz_range[1], n_channels)
+    return np.linspace(freq_ghz_range[0], freq_ghz_range[1], n_channels), False
 
 
 # =============================================================================
@@ -617,16 +658,16 @@ def generate_synthetic_data(model, output_file, freq_ghz,
 # =============================================================================
 
 def plot_spectral_index_diagnostic(data: PolarizationData,
-                                   true_model: 'CompositeModel',
-                                   stokes_i: dict,
-                                   component_labels: Optional[list] = None,
-                                   I_ref: float = 1.0,
-                                   results: Optional['FitResults'] = None,
-                                   n_posterior_samples: int = 100,
-                                   title: Optional[str] = None,
-                                   filename: Optional[str] = None,
-                                   output_dir: Optional[Path] = None,
-                                   show: bool = False) -> plt.Figure:
+                                   true_model: CompositeModel,
+                                   stokes_i,
+                                   component_labels=None,
+                                   I_ref=1.0,
+                                   results: FaradayFitter = None,
+                                   n_posterior_samples=100,
+                                   title=None,
+                                   filename=None,
+                                   output_dir=None,
+                                   show=False):
     """
     Six-panel diagnostic of the systematic introduced when components do not
     share the total Stokes I spectrum.
@@ -657,7 +698,7 @@ def plot_spectral_index_diagnostic(data: PolarizationData,
         stokes_i: Per-component Stokes I spectra (get_component_stokes_i)
         component_labels: Labels per component (defaults to comp.name)
         I_ref: Total intensity at NU_REF_GHZ (as in generate_synthetic_data)
-        results: Optional FitResults to overlay the fitted model
+        results: Fitted FaradayFitter, to overlay the fitted model (optional)
         n_posterior_samples: Number of posterior draws for bands
         title: Optional figure title
         filename: If provided, save figure to disk
@@ -867,17 +908,13 @@ def plot_spectral_index_diagnostic(data: PolarizationData,
 # RM SYNTHESIS + CLEAN HELPER
 # =============================================================================
 
-def run_rmsynth_clean(data: PolarizationData,
-                      peak_threshold: str,
-                      finer_threshold: str) -> dict:
+def run_rmsynth_clean(data: PolarizationData):
     """
     Run rmsynth1d and rmclean1d (RM-Tools CLI) on a temporary file written from
-    `data`.
+    `data`, with the RMSYNTH_* / RMCLEAN_* settings from source_config.py.
 
     Args:
         data: PolarizationData to synthesise
-        peak_threshold: rmclean1d -c argument (log10 peak fraction)
-        finer_threshold: rmclean1d -w argument (log10 finer mask fraction)
 
     Returns:
         {'dirty', 'clean', 'components'}: each (phi, amplitude) from the
@@ -897,10 +934,16 @@ def run_rmsynth_clean(data: PolarizationData,
                    np.column_stack([freq_hz, I_vals, data.Q, data.U,
                                     I_err, data.Q_err, data.U_err]))
 
-        for cmd in (['rmsynth1d', str(rmsynth_txt),
-                     '-S', '-o', '4', '-l', '2500', '--super-resolution'],
-                    ['rmclean1d', str(rmsynth_txt),
-                     '-S', '-c', peak_threshold, '-w', finer_threshold]):
+        # Same settings as faraday_synthesis.py (rmsynth1d -w = weighting, rmclean1d -w = window cutoff)
+        rmsynth_cmd = ['rmsynth1d', str(rmsynth_txt), '-S',
+                       '-o', str(RMSYNTH_I_POLY_ORDER), '-l', str(RMSYNTH_PHI_MAX),
+                       '-w', RMSYNTH_WEIGHTING]
+        if RMSYNTH_SUPER_RESOLUTION:
+            rmsynth_cmd.append('--super-resolution')
+        rmclean_cmd = ['rmclean1d', str(rmsynth_txt), '-S',
+                       '-c', str(RMCLEAN_CUTOFF), '-w', str(RMCLEAN_WINDOW_CUTOFF)]
+
+        for cmd in (rmsynth_cmd, rmclean_cmd):
             try:
                 subprocess.run(cmd, check=False, capture_output=True)
             except FileNotFoundError:
@@ -920,21 +963,19 @@ def run_rmsynth_clean(data: PolarizationData,
 # PRESENTATION SUMMARY PLOT
 # =============================================================================
 
-def plot_presentation_summary(results: 'FitResults',
-                              true_model: Optional['CompositeModel'] = None,
-                              show_true_model: bool = False,
-                              p_ylim_max: Optional[float] = None,
-                              n_posterior_samples: int = 100,
-                              phi_range: Optional[float] = None,
-                              n_phi: int = 2048,
-                              weight_type: str = 'variance',
-                              model_method: str = 'representative',
-                              rmsynth_peak_threshold: str = '-10',
-                              rmsynth_finer_threshold: str = '-6',
-                              title: Optional[str] = None,
-                              filename: Optional[str] = None,
-                              output_dir: Optional[Path] = None,
-                              show: bool = False) -> plt.Figure:
+def plot_presentation_summary(results: FaradayFitter,
+                              true_model: CompositeModel = None,
+                              show_true_model=False,
+                              p_ylim_max=None,
+                              n_posterior_samples=100,
+                              phi_range=None,
+                              n_phi=2048,
+                              weight_type=RMSYNTH_WEIGHTING,
+                              model_method='representative',
+                              title=None,
+                              filename=None,
+                              output_dir=None,
+                              show=False):
     """
     Create a 4-panel summary plot sized for landscape presentations (16:9).
 
@@ -948,10 +989,10 @@ def plot_presentation_summary(results: 'FitResults',
 
     RM synthesis and CLEAN for the top-right panel are run via the
     rmsynth1d/rmclean1d CLI tools on a temporary file written from the data
-    attached to results (as in plot_paper_example).
+    attached to results (run_rmsynth_clean, settings from source_config.py).
 
     Args:
-        results: FitResults object from fitting
+        results: Fitted FaradayFitter
         true_model: Optional true model for overplotting (synthetic data)
         show_true_model: If True and true_model is provided, overplot it on
                         the p(λ²) and ψ(λ²) panels
@@ -960,11 +1001,10 @@ def plot_presentation_summary(results: 'FitResults',
         n_posterior_samples: Number of posterior draws for bands
         phi_range: Faraday depth range (±phi_range). Auto-computed if None.
         n_phi: Number of Faraday depth grid points
-        weight_type: Weighting for RM synthesis ('variance' or 'uniform')
+        weight_type: Weighting for RM synthesis ('variance' or 'uniform';
+                    default RMSYNTH_WEIGHTING)
         model_method: Method for FDF model parameters ('representative', 'median',
                      'mean', 'map', 'mode')
-        rmsynth_peak_threshold: rmclean1d -c argument (log10 peak fraction)
-        rmsynth_finer_threshold: rmclean1d -w argument (log10 finer mask fraction)
         title: Optional figure title
         filename: If provided, save figure to disk
         output_dir: Directory for saving
@@ -1101,7 +1141,7 @@ def plot_presentation_summary(results: 'FitResults',
     # ========================================================================
     # RM synthesis and CLEAN on the observed data (top-right panel)
     # ========================================================================
-    rmsynth = run_rmsynth_clean(data, rmsynth_peak_threshold, rmsynth_finer_threshold)
+    rmsynth = run_rmsynth_clean(data)
     if rmsynth['clean'] is None:
         print('  WARNING: rmclean output not found — observed FDF panel will be incomplete')
 
@@ -1203,17 +1243,15 @@ def plot_presentation_summary(results: 'FitResults',
 # STACKED FDF PLOT
 # =============================================================================
 
-def plot_fdf_stacked(results: 'FitResults',
-                     true_model: Optional['CompositeModel'] = None,
-                     phi_range: Optional[Union[float, Tuple[float, float]]] = None,
-                     n_phi: int = 2048,
-                     weight_type: str = 'variance',
-                     rmsynth_peak_threshold: str = '-10',
-                     rmsynth_finer_threshold: str = '-6',
-                     title: Optional[str] = None,
-                     filename: Optional[str] = None,
-                     output_dir: Optional[Path] = None,
-                     show: bool = False) -> Optional[plt.Figure]:
+def plot_fdf_stacked(results: FaradayFitter,
+                     true_model: CompositeModel = None,
+                     phi_range=None,
+                     n_phi=2048,
+                     weight_type=RMSYNTH_WEIGHTING,
+                     title=None,
+                     filename=None,
+                     output_dir=None,
+                     show=False):
     """
     Two-panel CLEAN FDF figure, stacked vertically with shared Faraday depth and
     amplitude axes (linear scale).
@@ -1230,7 +1268,7 @@ def plot_fdf_stacked(results: 'FitResults',
     RM synthesis and CLEAN of the data are run via run_rmsynth_clean.
 
     Args:
-        results: FitResults object from fitting (supplies the data)
+        results: Fitted FaradayFitter (supplies the data)
         true_model: Ground-truth CompositeModel whose components are overlaid on
                     the bottom panel (no overlay if None)
         phi_range: Faraday depth window. A scalar for a symmetric window
@@ -1238,8 +1276,7 @@ def plot_fdf_stacked(results: 'FitResults',
                    (symmetric) from the RMTF FWHM and true-model RMs if None.
         n_phi: Number of Faraday depth grid points for the thick components
         weight_type: Weighting for the RMTF FWHM used by the auto phi_range
-        rmsynth_peak_threshold: rmclean1d -c argument (log10 peak fraction)
-        rmsynth_finer_threshold: rmclean1d -w argument (log10 finer mask fraction)
+                    (default RMSYNTH_WEIGHTING)
         title: Optional figure title
         filename: If provided, save figure to disk
         output_dir: Directory for saving
@@ -1252,7 +1289,7 @@ def plot_fdf_stacked(results: 'FitResults',
 
     data = results.setup.data
 
-    obs = run_rmsynth_clean(data, rmsynth_peak_threshold, rmsynth_finer_threshold)
+    obs = run_rmsynth_clean(data)
     if obs['clean'] is None:
         print('  WARNING: rmclean output not found — skipping stacked FDF plot')
         return None
@@ -1369,16 +1406,14 @@ def plot_fdf_stacked(results: 'FitResults',
 # PAPER EXAMPLE PLOT
 # =============================================================================
 
-def plot_paper_example(results: 'FitResults',
-                       true_model: Optional['CompositeModel'] = None,
-                       n_posterior_samples: int = 100,
-                       phi_range: Optional[float] = None,
-                       n_phi: int = 2048,
-                       rmsynth_peak_threshold: str = '-9',
-                       rmsynth_finer_threshold: str = '-4',
-                       filename: Optional[str] = None,
-                       output_dir: Optional[Path] = None,
-                       show: bool = False) -> plt.Figure:
+def plot_paper_example(results: FaradayFitter,
+                       true_model: CompositeModel = None,
+                       n_posterior_samples=100,
+                       phi_range=None,
+                       n_phi=2048,
+                       filename=None,
+                       output_dir=None,
+                       show=False):
     """
     Three-panel publication figure: p(λ²), ψ(λ²), and the Faraday depth spectrum.
 
@@ -1387,16 +1422,15 @@ def plot_paper_example(results: 'FitResults',
     and the RM-CLEANed FDF linearly mapped onto the log axis (grey) as a guide.
 
     RM synthesis and CLEAN are run via the rmsynth1d/rmclean1d CLI tools on a
-    temporary file written from the data attached to results.
+    temporary file written from the data attached to results (run_rmsynth_clean,
+    settings from source_config.py).
 
     Args:
-        results: FitResults object from fitting
+        results: Fitted FaradayFitter
         true_model: Optional true model for overplotting
         n_posterior_samples: Number of posterior draws for bands
         phi_range: Faraday depth range (±phi_range). Auto-computed if None.
         n_phi: Number of Faraday depth grid points
-        rmsynth_peak_threshold: rmclean1d -c argument (log10 peak fraction)
-        rmsynth_finer_threshold: rmclean1d -w argument (log10 finer mask fraction)
         filename: If provided, save figure (PDF)
         output_dir: Directory for saving
         show: If True, display interactively
@@ -1411,36 +1445,10 @@ def plot_paper_example(results: 'FitResults',
     # =========================================================================
     # RM synthesis and CLEAN on the simulated data
     # =========================================================================
-    freq_hz = C_LIGHT / np.sqrt(lambda_sq)
-
-    I_vals   = data.I   if data.I   is not None else np.ones_like(freq_hz)
-    I_err    = data.I_err if data.I_err is not None else np.full_like(freq_hz, 1e-3)
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpdir = Path(tmpdir)
-        rmsynth_txt = tmpdir / 'sim_rmsynth.txt'
-        np.savetxt(rmsynth_txt,
-                   np.column_stack([freq_hz, I_vals, data.Q, data.U,
-                                    I_err, data.Q_err, data.U_err]))
-
-        subprocess.run([
-            'rmsynth1d', str(rmsynth_txt),
-            '-S', '-o', '4', '-l', '2500', '--super-resolution'
-        ], check=False, capture_output=True)
-
-        subprocess.run([
-            'rmclean1d', str(rmsynth_txt),
-            '-S', '-c', rmsynth_peak_threshold, '-w', rmsynth_finer_threshold
-        ], check=False, capture_output=True)
-
-        clean_file = tmpdir / 'sim_rmsynth_FDFclean.dat'
-        cleaned_phi = cleaned_amp = None
-        if clean_file.exists():
-            fdf_dat     = np.loadtxt(clean_file)
-            cleaned_phi = fdf_dat[:, 0]
-            cleaned_amp = np.sqrt(fdf_dat[:, 1]**2 + fdf_dat[:, 2]**2)
-        else:
-            print('  WARNING: rmclean output not found — CLEANed FDF will not be shown')
+    cleaned = run_rmsynth_clean(data)['clean']
+    cleaned_phi, cleaned_amp = cleaned if cleaned is not None else (None, None)
+    if cleaned is None:
+        print('  WARNING: rmclean output not found — CLEANed FDF will not be shown')
 
     # =========================================================================
     # Posterior samples for p, psi, and FDF panels
@@ -1465,7 +1473,7 @@ def plot_paper_example(results: 'FitResults',
     if phi_range is None:
         ref_model = true_model if true_model is not None else (
             posterior_fdf[0] if posterior_fdf else None)
-        _, rmtf_props = compute_rmtf(lambda_sq, np.array([0.0]),
+        _, rmtf_props = compute_rmtf(lambda_sq, np.array([0.0]), weight_type=RMSYNTH_WEIGHTING,
                                      Q_err=data.Q_err, U_err=data.U_err)
         fwhm = rmtf_props['expected_fwhm_nominal']
         rm_vals = []
@@ -1699,20 +1707,33 @@ def run_test_scenario():
             print(f"  {info['label']}: α = {alpha_k:+.3f}, I_frac = {f_k:.3f}  "
                   f"(β_eq = {alpha_k - alpha_I_ref:+.3f})")
 
-    freq_ghz = get_channel_freqs_ghz(FREQ_RANGE, N_CHANNELS)
+    freq_ghz, channels_from_data = get_channel_freqs_ghz(FREQ_RANGE, N_CHANNELS)
 
-    generate_synthetic_data(
-        true_model,
-        output_file=data_file,
-        freq_ghz=freq_ghz,
-        spectral_index=SPECTRAL_INDEX,
-        snr=SNR,
-        oscillation=OSCILLATION,
-        only_I=ONLY_I,
-        stokes_i=stokes_i
-    )
+    # Saved fit for this fit model (MODEL_TO_FIT, or the truth's components), named
+    # by component type, e.g. test_results_SST.pkl
+    fit_spec = MODEL_TO_FIT if MODEL_TO_FIT is not None else (
+        'S' * len(THIN_COMPONENTS) + 'P' * len(POWERLAW_COMPONENTS) + 'T' * len(THICK_COMPONENTS))
+    fit_tag = ''.join(kind * fit_spec.count(kind) for kind in 'SPT')
+    pkl_path = output_dir / f"test_results_{fit_tag}.pkl"
 
-    print(f"Generated {freq_ghz.size} channels from {freq_ghz.min():.3f}-{freq_ghz.max():.3f} GHz, SNR={SNR}")
+    # SKIP_IF_EXISTS: a saved fit is only valid for the noise realisation it was fitted
+    # to, so keep the existing data file rather than simulating new data
+    reuse_fit = SKIP_IF_EXISTS and pkl_path.exists() and data_file.exists()
+
+    if reuse_fit:
+        print(f"SKIP_IF_EXISTS: found {pkl_path.name}, reusing {data_file.name} instead of simulating new data")
+    else:
+        generate_synthetic_data(
+            true_model,
+            output_file=data_file,
+            freq_ghz=freq_ghz,
+            spectral_index=SPECTRAL_INDEX,
+            snr=SNR,
+            oscillation=OSCILLATION,
+            only_I=ONLY_I,
+            stokes_i=stokes_i
+        )
+        print(f"Generated {freq_ghz.size} channels from {freq_ghz.min():.3f}-{freq_ghz.max():.3f} GHz, SNR={SNR}")
 
     # Load data with total intensity fit
     print("\n[2B] Loading data and fitting TOTAL INTENSITY...")
@@ -1800,7 +1821,33 @@ def run_test_scenario():
 
     # --- PRIOR STYLE OPTIONS ---
     USE_POLAR_CONVERSION = True   # True: use (p0, psi_0), False: use (a, b)
-    USE_LOG_UNIFORM_P0 = False     # Only applies if USE_POLAR_CONVERSION=True
+
+    # --- FARADAY-DEPTH PRIOR RANGE (source_config.py, as in faraday_obs_fit.py) ---
+    # From the RM-CLEAN components of the simulated data if USE_RMCLEAN_PHI_RANGE,
+    # otherwise PHI_MIN / PHI_MAX
+    phi_min, phi_max = PHI_MIN, PHI_MAX
+    if USE_RMCLEAN_PHI_RANGE:
+        clean_components = run_rmsynth_clean(data)['components']
+        if clean_components is None:
+            if REQUIRE_RMCLEAN:
+                sys.exit("ERROR: no RM-CLEAN output (is RM-Tools installed?) and REQUIRE_RMCLEAN = True")
+            print("WARNING: no RM-CLEAN output; using PHI_MIN / PHI_MAX")
+        elif clean_components[1].max() > 0:
+            phi_c, amp_c = clean_components
+            real = amp_c > RMCLEAN_THRESHOLD_FRAC * amp_c.max()   # components that count as real
+            phi_min = float(phi_c[real].min()) - RMCLEAN_PHI_PADDING
+            phi_max = float(phi_c[real].max()) + RMCLEAN_PHI_PADDING
+        else:
+            print("WARNING: RM-CLEAN found no components; using PHI_MIN / PHI_MAX")
+    print(f"Faraday-depth prior range: [{phi_min:.1f}, {phi_max:.1f}] rad/m²")
+
+    # p0 / psi_0 prior shared by every component (P0_PRIOR and PSI_0_PRIOR from source_config.py)
+    POLAR_PRIOR = {
+        'p0_bounds': P0_PRIOR,
+        'psi_0_bounds': (-np.pi/2, np.pi/2, PSI_0_PRIOR),
+        'peaked_k': PEAKED_ANGLE_K,
+        'peaked_angle_deg': PEAKED_ANGLE_DEG,
+    }
 
     # --- DEFINE BASE PRIORS (shared across components of same type) ---
 
@@ -1808,65 +1855,66 @@ def run_test_scenario():
     if USE_POLAR_CONVERSION:
         BASE_THIN_PRIOR = {
             'type': 'ThinComponent',
-            'phi_rm': ('uniform', -200.0, 200.0),
-            'polar_conversion': {
-                'p0_bounds': (0.00, 0.5, 'radial_uniform'),
-                'psi_0_bounds': (-np.pi/2, np.pi/2, 'peaked')
-            }
+            'phi_rm': ('uniform', phi_min, phi_max),
+            'polar_conversion': POLAR_PRIOR
         }
     else:
         BASE_THIN_PRIOR = {
             'type': 'ThinComponent',
+            'phi_rm': ('uniform', phi_min, phi_max),
             'a': ('uniform', -0.1, 0.1),
             'b': ('uniform', -0.1, 0.1)
         }
 
-    # Base prior for ALL Thick components
+    # Base prior for ALL Thick components. The Jeffreys grid file (JEFFREYS_CHANNELS) is your data's
+    # channels, so with MeerKAT bands or FREQ_RANGE the prior uses the simulated channels instead
+    sigma_phi_prior = SIGMA_PHI_PRIOR
+    if SIGMA_PHI_PRIOR[0] == 'jeffreys' and not channels_from_data:
+        sigma_phi_prior = (*SIGMA_PHI_PRIOR[:2], 'observation')
+
     if USE_POLAR_CONVERSION:
         BASE_THICK_PRIOR = {
             'type': 'ThickComponent',
-            'polar_conversion': {
-                'p0_bounds': (0.0, 0.5, 'radial_uniform'),
-                'psi_0_bounds': (-np.pi/2, np.pi/2, 'peaked')
-            },
-            'sigma_phi': ('log_uniform', 1e-1, 50.0),
-            'phi_peak': ('uniform', -200.0, 200.0),
-            'N': ('log_uniform', 2.0, 50.0),
-            'effective_width_mode': False  # Set True to use effective width interpretation
+            'polar_conversion': POLAR_PRIOR,
+            'sigma_phi': sigma_phi_prior,
+            'phi_peak': ('uniform', phi_min, phi_max),
+            'N': N_PRIOR,
         }
     else:
         BASE_THICK_PRIOR = {
             'type': 'ThickComponent',
             'a': ('uniform', -0.1, 0.1),
             'b': ('uniform', -0.1, 0.1),
-            'sigma_phi': ('log_uniform', 1e-1, 50.0),
-            'phi_peak': ('uniform', -200.0, 200.0),
-            'N': ('log_uniform', 2.0, 50.0),
-            'effective_width_mode': False  # Set True to use effective width interpretation
+            'sigma_phi': sigma_phi_prior,
+            'phi_peak': ('uniform', phi_min, phi_max),
+            'N': N_PRIOR,
         }
 
     # Base prior for ALL Thin Power-Law components
     if USE_POLAR_CONVERSION:
         BASE_PL_PRIOR = {
             'type': 'ThinPowerLawComponent',
-            'phi_rm': ('uniform', -200.0, 200.0),
-            'polar_conversion': {
-                'p0_bounds': (0.00, 0.5, 'radial_uniform'),
-                'psi_0_bounds': (-np.pi/2, np.pi/2, 'peaked')
-            },
-            'beta': ('uniform', -5.0, 5.0),
+            'phi_rm': ('uniform', phi_min, phi_max),
+            'polar_conversion': POLAR_PRIOR,
+            'beta': BETA_PRIOR,
         }
     else:
         BASE_PL_PRIOR = {
             'type': 'ThinPowerLawComponent',
+            'phi_rm': ('uniform', phi_min, phi_max),
             'a': ('uniform', -0.1, 0.1),
             'b': ('uniform', -0.1, 0.1),
-            'beta': ('uniform', -3.0, 3.0),
+            'beta': BETA_PRIOR,
         }
 
     # --- APPLY PRIORS TO EACH COMPONENT ---
 
-    priors = {'tied_phi_rm': ('uniform', -200, 200)}
+    priors = {'tied_phi_rm': ('uniform', phi_min, phi_max)}
+
+    # Mixed S/T fits: the first S component's phi_rm can be confined
+    # (MIXED_ST_CONSTRAINED_PHI_RM in source_config.py; None = full range)
+    fit_types = {type(c) for c in fit_model.components}
+    has_mixed_st = ThinComponent in fit_types and ThickComponent in fit_types
 
     # Loop through fit model components and assign priors
     for i, comp in enumerate(fit_model.components):
@@ -1875,6 +1923,9 @@ def run_test_scenario():
         if isinstance(comp, ThinComponent):
             # Copy base thin prior
             priors[comp_name] = BASE_THIN_PRIOR.copy()
+            if (comp_name == 'S1' and has_mixed_st and not TIE_RM
+                    and MIXED_ST_CONSTRAINED_PHI_RM is not None):
+                priors[comp_name]['phi_rm'] = MIXED_ST_CONSTRAINED_PHI_RM
 
         elif isinstance(comp, ThickComponent):
             # Copy base thick prior
@@ -1902,14 +1953,10 @@ def run_test_scenario():
     print("\n[5] Configuring BAYESIAN FIT...")
 
     # --- FIT SETTINGS ---
+    # (sampler, cores, live points and stopping criteria: Nested sampling in source_config.py)
     ENFORCE_ORDERING = True       # Enforce RM ordering between components
     P0_PHYSICAL_MAX = 0.7         # Maximum allowed polarization fraction
-    N_LIVE = 900                 # Number of live points for nested sampling
-    SAMPLER = 'dynamic'             # Sampling method: 'rwalk' or 'rslice'
-    N_CORES = 15
-    WALKS = 150
-    SLICES = 3 + 9
-    FIX_RM = False
+    FIX_RM = TIE_RM               # share one phi_rm between S/P components (source_config.py)
 
     setup = FitSetup(
         model=fit_model,
@@ -1920,6 +1967,7 @@ def run_test_scenario():
         tie_phi_rm=FIX_RM,  # Tie RM across components (if True, use 'tied_phi_rm' prior)
         lambda_sq_ref=lambda_sq_ref
     )
+    plot_sigma_phi_prior(setup, filename="test_sigma_phi_prior.png", output_dir=output_dir)
 
     print(f"\nFit configuration:")
     print(f"  Parameters: {setup.ndim}")
@@ -1927,21 +1975,53 @@ def run_test_scenario():
     print(f"  p0_max: {P0_PHYSICAL_MAX}")
 
     print("\n[6] Running NESTED SAMPLING...")
-    if SAMPLER == 'dynamic':
+
+    # Sampler settings scaled with the number of free parameters, as in faraday_obs_fit.py
+    n_params = setup.ndim
+    nlive = NLIVE_FACTOR * n_params
+    slices = 3 + int(SLICE_FACTOR * n_params)
+    walks = WALKS_BASE + WALKS_PER_PARAM * n_params
+    rng = np.random.default_rng(MASTER_SEED)
+    print(f"  nlive = {NLIVE_FACTOR} * {n_params} = {nlive}")
+
+    # dynesty sampler and run arguments
+    if SAMPLER == 'static':
         FIT_KWARGS = {
-            'sampler': {'bound': 'multi', 'sample': 'rwalk', 'walks': WALKS},#, 'slices': SLICES},
-            'run': {'dlogz_init': 0.01, 'nlive_init': int(N_LIVE / 2.0), 'nlive_batch': int(N_LIVE/6.0), 'n_effective': 10_000, 'maxiter': None, 'maxcall': None}
+            'sampler': {'nlive': nlive, 'bound': SAMPLER_BOUND, 'sample': 'rslice', 'slices': slices,
+                        'rstate': rng},
+            'run': {'dlogz': DLOGZ, 'maxiter': MAX_ITER, 'maxcall': MAX_CALL}
+        }
+    elif SAMPLER == 'dynamic':
+        FIT_KWARGS = {
+            'sampler': {'bound': SAMPLER_BOUND, 'sample': 'rwalk', 'walks': walks, 'rstate': rng},
+            'run': {'dlogz_init': DLOGZ, 'nlive_init': int(nlive / NLIVE_INIT_DIV),
+                    'nlive_batch': int(nlive / NLIVE_BATCH_DIV), 'n_effective': N_EFFECTIVE,
+                    'maxiter': MAX_ITER, 'maxcall': MAX_CALL}
         }
     else:
-        FIT_KWARGS = {
-            'sampler': {'nlive': N_LIVE, 'bound': 'multi', 'sample': 'rwalk', 'walks': WALKS},
-            'run': {'dlogz': 0.1, 'maxiter': None, 'maxcall': None}
-        }
-    fitter = FaradayFitter(setup, dynesty_kwargs=FIT_KWARGS, n_cores=N_CORES, sampler=SAMPLER)
-    results = fitter.fit()
+        raise ValueError(f"Invalid SAMPLER option: {SAMPLER}")
 
-    # Save results (pickle immediately; JSON after post-processing)
-    results.save(output_dir / "test_results.pkl")
+    # Load the saved fit if SKIP_IF_EXISTS, checking it was fitted to this data file
+    results = None
+    if reuse_fit:
+        saved = load_results(pkl_path)
+        saved_data = saved.setup.data
+        if (saved_data.lambda_sq.shape == data.lambda_sq.shape
+                and np.allclose(saved_data.lambda_sq, data.lambda_sq)
+                and np.allclose(saved_data.Q, data.Q) and np.allclose(saved_data.U, data.U)):
+            results = saved
+            print(f"\nSKIP_IF_EXISTS: loaded {pkl_path.name} ({fit_tag} fit) instead of fitting")
+            print("  The truths plotted come from the component lists at the top of this file: set")
+            print("  SKIP_IF_EXISTS = False after changing them, or the plots compare against the wrong truth")
+        else:
+            print(f"\nSKIP_IF_EXISTS: {pkl_path.name} was fitted to different data than {data_file.name}, fitting again")
+
+    if results is None:
+        fitter = FaradayFitter(setup, dynesty_kwargs=FIT_KWARGS, n_cores=N_CORES, sampler=SAMPLER)
+        results = fitter.fit()
+
+        # Save results (pickle immediately; JSON after post-processing)
+        results.save(pkl_path)
 
     # =========================================================================
     # SECTION 6: PLOTTING
@@ -1980,7 +2060,7 @@ def run_test_scenario():
             filename="test_paper_example.pdf",
             output_dir=output_dir
         )
-        results.save_json(output_dir / "test_results.json")
+        results.save_json(output_dir / f"test_results_{fit_tag}.json")
 
     else:
         # --- Determine if we should plot truths or medians ---
@@ -2091,7 +2171,7 @@ def run_test_scenario():
             truths_derived = None
 
         # --- Fit results plot (with RM-Tools CLEAN FDF + components on the FDF panel) ---
-        rmsynth = run_rmsynth_clean(results.setup.data, '-10', '-6')
+        rmsynth = run_rmsynth_clean(results.setup.data)
         plot_fit_results(
             results,
             I_fitter=I_fitter,
@@ -2127,7 +2207,7 @@ def run_test_scenario():
             verbose=False,
         )
         results = process_posterior_modes(results, pconfig)
-        results.save_json(output_dir / "test_results.json")
+        results.save_json(output_dir / f"test_results_{fit_tag}.json")
         results.print_summary()
 
         # --- Derived (polar) corner plot ---
@@ -2206,4 +2286,6 @@ def run_test_scenario():
 if __name__ == "__main__":
 
     # Run the flexible test scenario
+    t_start = time.perf_counter()
     results = run_test_scenario()
+    print(f"\nRun time: {time.perf_counter() - t_start:.1f} s")

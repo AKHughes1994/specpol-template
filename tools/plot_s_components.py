@@ -22,14 +22,19 @@ import matplotlib.dates as mdates
 # CONFIGURATION
 # =============================================================================
 # Source name, PHI_SYS, iono window and JET_PA are set in source_config.py
-from source_config import SOURCE_DIR as TARGET, SOURCE_NAME, PHI_SYS, IONO_HALF_WINDOW_MIN, JET_PA
+import sys
+
+# Library modules are in scripts/, source_config.py at the repository root
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'scripts'),
+                str(Path(__file__).resolve().parent.parent)]
+
+from source_config import BASE_DIR, SOURCE_DIR as TARGET, SOURCE_NAME, PHI_SYS, IONO_HALF_WINDOW_MIN, JET_PA
 
 MODEL_TYPE           = 'S'         # fit to read; every S component in it is plotted
 CHI2_REF             = 1.0         # reference line on the reduced chi² panel
 
-BASE = Path(__file__).resolve().parent.parent
-RESULTS_DIR = BASE / 'results' / TARGET
-PLOTS_DIR = BASE / 'plots' / TARGET
+RESULTS_DIR = BASE_DIR / 'results' / TARGET
+PLOTS_DIR = BASE_DIR / 'plots' / TARGET
 
 # Serif font, thick spines and inward ticks on all sides
 plt.rcParams.update({

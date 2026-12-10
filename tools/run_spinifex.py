@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Run spinifex for every epoch found in ../files/*/QU_text/*.txt and write one combined
+Run spinifex for every epoch found in files/*/QU_text/*.txt and write one combined
 file of ionospheric RMs, sampled in a time window around each epoch.
 
 The source position and epoch time are read from the '#' header of each QU text
@@ -9,13 +9,19 @@ file (written by convert_json_to_text.py).
 
 import re
 import tempfile
-from pathlib import Path
 
 import astropy.units as u
 import numpy as np
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 from spinifex import get_rm
+
+import sys
+from pathlib import Path
+
+# Library modules are in scripts/, source_config.py at the repository root
+sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'scripts'),
+                str(Path(__file__).resolve().parent.parent)]
 
 from source_config import BASE_DIR, OBSERVATORY, IONO_HALF_WINDOW_MIN
 
